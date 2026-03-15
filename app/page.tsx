@@ -260,12 +260,12 @@ export default function Home() {
 
     const goSignIn = (): void => {
         setMobileMenuOpen(false);
-        router.push("/handler/sign-in");
+        router.push("/handler/sign-in?after=/onboarding");
     };
 
     const goSignUp = (): void => {
         setMobileMenuOpen(false);
-        router.push("/handler/sign-up");
+        router.push("/handler/sign-up?after=/onboarding");
     };
 
     const scrollToSection = useCallback((e: React.MouseEvent<HTMLAnchorElement>, id: string) => {

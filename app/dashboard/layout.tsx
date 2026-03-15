@@ -10,7 +10,7 @@ export default async function DashboardLayout({
   const user = await stackServerApp.getUser({ or: "return-null" })
 
   if (!user) {
-    redirect("/handler/sign-in?after=/dashboard")
+    redirect("/handler/sign-in?after=/onboarding")
   }
 
   return (

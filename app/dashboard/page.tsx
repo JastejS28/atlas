@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState, useCallback } from "react"
 import { useRouter } from "next/navigation"
+import { useUser } from "@stackframe/stack"
 import {
   Search,
   MapPin,
@@ -24,10 +25,23 @@ import {
 import toast from "react-hot-toast"
 import { useChatStore } from "@/store/chat-store"
 import { NewChatModal } from "@/components/dashboard/NewChatModal"
+import { HotelSearchPanel } from "@/components/dashboard/HotelSearchPanel"
 import { Button } from "@/components/ui/button"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { cn } from "@/lib/utils"
 import type { ChatSession } from "@/lib/types"
+
+// Gmail badge SVG inline
+function GmailBadge() {
+  return (
+    <div className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full bg-white border border-[#D4C5B0] flex items-center justify-center shadow-sm">
+      <svg viewBox="0 0 24 24" className="w-2.5 h-2.5" fill="none">
+        <path d="M22 6L12 13 2 6" stroke="#EA4335" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"/>
+        <rect x="2" y="4" width="20" height="16" rx="2" stroke="#4285F4" strokeWidth="2" fill="none"/>
+      </svg>
+    </div>
+  )
+}
 
 // ── Mock stats data ──────────────────────────────────────────────────────────
 const MOCK_BOOKINGS = { total: 142, active: 38, completed: 96, pending: 8 }
@@ -590,8 +604,15 @@ function BookingsSection({ bookings, loading, onRefresh }: {
 
 export default function DashboardPage() {
   const router = useRouter()
+  const user = useUser()
   const { chatHistory, setChatHistory, setActiveChatId, resetChat } = useChatStore()
   const [showNewChat, setShowNewChat] = useState(false)
+  const [showHotelSearch, setShowHotelSearch] = useState(false)
+
+  const displayName = user?.displayName ?? "Agent"
+  const userEmail = user?.primaryEmail ?? ""
+  const userProfileUrl = user?.profileImageUrl ?? null
+  const initials = displayName.split(" ").map((n: string) => n[0]).join("").slice(0, 2).toUpperCase()
   const [location, setLocation] = useState("")
   const [checkIn, setCheckIn] = useState("")
   const [checkOut, setCheckOut] = useState("")
@@ -664,11 +685,27 @@ export default function DashboardPage() {
           </div>
           <span className="font-bold text-base tracking-tight text-[#3D2814]">Voyage</span>
         </div>
-        <nav className="flex items-center gap-6">
-         
+        <nav className="flex items-center gap-5">
           <a href="#" className="text-sm text-[#5C4033] hover:text-[#3D2814] font-medium transition-colors">Logbox</a>
           <a href="#" className="text-sm text-[#5C4033] hover:text-[#3D2814] font-medium transition-colors">Property Links</a>
           <a href="#" className="text-sm text-[#5C4033] hover:text-[#3D2814] font-medium transition-colors">Contact</a>
+          {/* User avatar with Gmail badge */}
+          <div className="flex items-center gap-2">
+            <div className="relative">
+              {userProfileUrl ? (
+                <img src={userProfileUrl} alt={displayName} className="w-8 h-8 rounded-full border-2 border-[#D4C5B0] object-cover" />
+              ) : (
+                <div className="w-8 h-8 rounded-full bg-[#EDE4D6] border-2 border-[#D4C5B0] flex items-center justify-center text-[10px] font-bold text-[#5C4033]">
+                  {initials}
+                </div>
+              )}
+              <GmailBadge />
+            </div>
+            <div className="hidden lg:block">
+              <p className="text-xs font-medium text-[#3D2814] leading-tight">{displayName}</p>
+              {userEmail && <p className="text-[10px] text-[#8B6347] leading-tight">{userEmail}</p>}
+            </div>
+          </div>
           <a href="/handler/sign-out" className="flex items-center gap-1.5 text-xs text-[#8B6347] hover:text-[#3D2814] transition-colors">
             <LogOut size={12} /> Sign out
           </a>
@@ -714,7 +751,10 @@ export default function DashboardPage() {
               <p className="text-xs text-[#3D2814]">1 Room (2 Adults, 0 Children)</p>
             </div>
           </div>
-          <Button className="h-10 px-6 bg-[#3D2814] hover:bg-[#5C4033] text-white rounded-none text-sm font-bold tracking-widest gap-2">
+          <Button
+            onClick={() => setShowHotelSearch(true)}
+            className="h-10 px-6 bg-[#3D2814] hover:bg-[#5C4033] text-white rounded-none text-sm font-bold tracking-widest gap-2"
+          >
             <Search size={14} /> SEARCH
           </Button>
         </div>
@@ -918,6 +958,10 @@ export default function DashboardPage() {
           onClose={() => setShowNewChat(false)}
           onCreated={() => router.push("/chats")}
         />
+      )}
+
+      {showHotelSearch && (
+        <HotelSearchPanel onClose={() => setShowHotelSearch(false)} />
       )}
     </div>
   )
