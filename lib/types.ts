@@ -17,6 +17,8 @@ export interface CreateChatPayload {
 export interface CreateChatResponse {
   chat_id: string
   user_id?: string
+  telegram_user_id?: number | null
+  customer_name?: string | null
 }
 
 export interface ChatFlowPayload {
@@ -78,11 +80,24 @@ export interface Message {
 
 export interface ChatSession {
   chat_id: string
+  user_id?: string
+  telegram_user_id?: number | null
   phone_number: string
   customer_name?: string
   created_at: string
   last_message?: string
   destinations?: string[] | null
+}
+
+export interface TelegramChatMessage {
+  id: number
+  sender: string
+  telegram_user_id: number
+  message_type: string
+  content: string | null
+  file_url: string | null
+  telegram_message_id: number | null
+  created_at: string
 }
 
 // ─── Structured Requirement (matches actual API response) ───────────────────
@@ -172,6 +187,30 @@ export interface ImpliedInference {
   confidence?: string
 }
 
+export interface ItineraryGap {
+  gap: string
+  field: string
+  impact: "critical" | "major" | "minor"
+}
+
+export interface AgentRecommendation {
+  recommendation: string
+  rationale: string
+  category: "destination" | "accommodation" | "transport" | "activity" | "budget" | "timing" | "visa" | "other"
+  tbo_bookable: boolean
+}
+
+export interface ClarificationNeeded {
+  question: string
+  field: string
+  priority: "must_ask" | "nice_to_ask"
+}
+
+export interface AgentMessageSummary {
+  greeting: string
+  nudge?: string | null
+}
+
 export interface StructuredRequirement {
   trip_overview?: TripOverview | null
   travelers?: Travelers | null
@@ -185,5 +224,9 @@ export interface StructuredRequirement {
   documents_and_constraints?: DocumentsAndConstraints | null
   extracted_facts?: ExtractedFact[] | null
   implied_inferences?: ImpliedInference[] | null
+  itinerary_gaps?: ItineraryGap[] | null
+  agent_recommendations?: AgentRecommendation[] | null
+  clarifications_needed?: ClarificationNeeded[] | null
+  agent_message?: AgentMessageSummary | null
   [key: string]: unknown
 }

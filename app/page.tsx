@@ -391,7 +391,7 @@ export default function Home() {
                                         </div>
                                         <div className="hv-msg hv-msg-ai">
                                             <div className="hv-msg-avatar ai-av logo">
-                                                <img src="/logo.png" alt="Voyage AI Logo" />
+                                                <img src="/logo.png" alt="Atlas AI Logo" />
                                             </div>
                                             <div className="hv-msg-bubble ai-bubble">
                                                 Profile built. Generating <strong>4 itinerary options</strong> via TBO — core, premium (+20%), budget & persona from past trips.

@@ -25,7 +25,7 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ agent })
   } catch (err) {
-    console.error("[agent/sync]", err)
+    console.error("[agent/sync] name:", (err as any)?.name, "code:", (err as any)?.errorCode, "message:", (err as any)?.message)
     return NextResponse.json(
       { error: "Failed to sync agent" },
       { status: 500 }

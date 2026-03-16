@@ -5,9 +5,10 @@ import { useRouter, useSearchParams } from "next/navigation"
 import {
   Plane, Hotel, Utensils, Compass, Clock, MapPin,
   Wallet, Star, ChevronDown, ChevronUp, Loader2,
-  Calendar, CheckCircle2, ArrowRight, AlertCircle, Sparkles, Coffee, Sun, Moon, User,
+  Calendar, CheckCircle2, ArrowRight, AlertCircle, Sparkles, Coffee, Sun, Moon, User, FileDown, BookOpen,
 } from "lucide-react"
 import { Sidebar } from "@/components/dashboard/Sidebar"
+import { TelegramPopup } from "@/components/dashboard/TelegramPopup"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Separator } from "@/components/ui/separator"
 import { useChatStore } from "@/store/chat-store"
@@ -94,6 +95,11 @@ interface GenerateResponse {
   elapsed_seconds: number
 }
 
+interface NamedItineraryStatus {
+  name: string
+  status?: string
+}
+
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
 function starCount(rating?: string | null): number {
@@ -121,6 +127,211 @@ function MealIcon({ type }: { type?: string | null }) {
   if (t.includes("breakfast")) return <Coffee size={11} />
   if (t.includes("lunch")) return <Sun size={11} />
   return <Moon size={11} />
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" ? (value as Record<string, unknown>) : {}
+}
+
+function asString(value: unknown, fallback = ""): string {
+  return typeof value === "string" ? value : fallback
+}
+
+function asNumber(value: unknown, fallback = 0): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : fallback
+}
+
+function asArray(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : []
+}
+
+function parsePlanType(value: unknown, fallback: "core" | "premium" | "budget" = "core"): "core" | "premium" | "budget" {
+  if (value === "core" || value === "premium" || value === "budget") return value
+  return fallback
+}
+
+function normalizePlan(raw: unknown, fallbackType: "core" | "premium" | "budget" = "core"): ItineraryPlan | null {
+  const data = asRecord(raw)
+  const daysRaw = asArray(data.days)
+
+  if (daysRaw.length === 0 && !data.summary) {
+    return null
+  }
+
+  const days: ItineraryDay[] = daysRaw.map((d, idx) => {
+    const day = asRecord(d)
+    const hotel = day.hotel && typeof day.hotel === "object" ? (day.hotel as HotelInfo) : null
+    return {
+      day: asNumber(day.day, idx + 1),
+      date: asString(day.date, ""),
+      city: asString(day.city, ""),
+      flights: asArray(day.flights) as FlightSegment[],
+      hotel,
+      activities: asArray(day.activities) as ActivityInfo[],
+      meals: asArray(day.meals) as MealInfo[],
+    }
+  })
+
+  return {
+    plan_type: parsePlanType(data.plan_type, fallbackType),
+    summary: asString(data.summary, "Itinerary generated."),
+    total_estimated_cost: data.total_estimated_cost && typeof data.total_estimated_cost === "object"
+      ? {
+          amount: asNumber(asRecord(data.total_estimated_cost).amount),
+          currency: asString(asRecord(data.total_estimated_cost).currency, "INR"),
+        }
+      : undefined,
+    days,
+    metadata: (asRecord(data.metadata) ?? {}) as PlanMetadata,
+  }
+}
+
+function normalizeGenerateResponse(raw: unknown): GenerateResponse | null {
+  const data = asRecord(raw)
+
+  const directCore = normalizePlan(data.core_itinerary, "core")
+  const directPremium = normalizePlan(data.premium_itinerary, "premium")
+  const directBudget = normalizePlan(data.budget_itinerary, "budget")
+
+  if (directCore || directPremium || directBudget) {
+    return {
+      core_itinerary: directCore,
+      premium_itinerary: directPremium,
+      budget_itinerary: directBudget,
+      errors: asArray(data.errors).filter((v): v is string => typeof v === "string"),
+      elapsed_seconds: asNumber(data.elapsed_seconds),
+    }
+  }
+
+  const wrapped = normalizePlan(data.itinerary ?? data.plan ?? data, "core")
+  if (!wrapped) return null
+
+  return {
+    core_itinerary: wrapped,
+    premium_itinerary: null,
+    budget_itinerary: null,
+    errors: asArray(data.errors).filter((v): v is string => typeof v === "string"),
+    elapsed_seconds: asNumber(data.elapsed_seconds),
+  }
+}
+
+function extractNamedItineraries(raw: unknown): NamedItineraryStatus[] {
+  const data = asRecord(raw)
+  const topLevel = Array.isArray(raw)
+    ? raw
+    : data.itineraries ?? data.items ?? data.data ?? data.names ?? []
+
+  const items = asArray(topLevel)
+  return items
+    .map((item) => {
+      if (typeof item === "string") {
+        return { name: item }
+      }
+      const rec = asRecord(item)
+      const name = asString(rec.name || rec.itinerary_name)
+      if (!name) return null
+      return {
+        name,
+        status: asString(rec.status),
+      }
+    })
+    .filter((v): v is NamedItineraryStatus => Boolean(v))
+}
+
+function isCompleteStatus(status?: string): boolean {
+  if (!status) return true
+  const normalized = status.toLowerCase()
+  return normalized === "completed" || normalized === "done" || normalized === "ready" || normalized === "success"
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+type ParsedItineraryChatEvent = {
+  progress?: string
+  finalPayload?: Record<string, unknown>
+  done?: boolean
+}
+
+function parseItineraryChatStreamEvent(block: string): ParsedItineraryChatEvent {
+  const lines = block
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean)
+
+  if (lines.length === 0) return {}
+
+  const payloadText = lines
+    .filter((line) => line.startsWith("data:"))
+    .map((line) => line.slice(5).trim())
+    .join("\n")
+
+  const raw = (payloadText || lines.join("\n")).trim()
+  if (!raw || raw === "[DONE]") return { done: true }
+
+  try {
+    const data = JSON.parse(raw) as Record<string, unknown>
+    const event = asString(data.event)
+
+    if (event === "turn_started") {
+      return { progress: asString(data.message, "Started itinerary chat turn.") }
+    }
+
+    if (event === "progress") {
+      const message = asString(data.message)
+      if (message) return { progress: message }
+      const node = asString(data.node)
+      const phase = asString(data.phase)
+      if (node && phase) return { progress: `${node.replace(/_/g, " ")} (${phase})` }
+      if (node) return { progress: node.replace(/_/g, " ") }
+      return {}
+    }
+
+    if (event === "turn_completed") {
+      return {
+        progress: asString(data.summary, "Turn completed."),
+        finalPayload: data,
+        done: true,
+      }
+    }
+
+    if (asString(data.message)) {
+      return { progress: asString(data.message) }
+    }
+  } catch {
+    return { progress: raw }
+  }
+
+  return {}
+}
+
+function extractItineraryNameFromTurn(payload: Record<string, unknown>): string {
+  const response = asRecord(payload.response)
+  const itinerary = asRecord(response.itinerary)
+  const stateSummary = asRecord(payload.state_summary)
+
+  return (
+    asString(itinerary.name) ||
+    asString(itinerary.trip_name) ||
+    asString(response.trip_name) ||
+    asString(response.itinerary_name) ||
+    asString(payload.itinerary_name) ||
+    asString(payload.trip_name) ||
+    asString(payload.name) ||
+    asString(stateSummary.active_itinerary)
+  )
+}
+
+function extractAssistantResponseText(payload: Record<string, unknown>): string {
+  const response = payload.response
+  if (typeof response === "string") return response
+
+  const responseObj = asRecord(response)
+  const summary = asString(responseObj.summary)
+  if (summary) return summary
+
+  return asString(payload.summary, "Itinerary updated.")
 }
 
 // ─── Day card ─────────────────────────────────────────────────────────────────
@@ -607,20 +818,13 @@ const TABS: {
 
 // ─── Streaming simulation messages ────────────────────────────────────────────
 const STREAM_MSGS = [
-  "Analysing trip requirements...",
-  "Searching flights across carriers...",
-  "Scanning hotels in the destination...",
-  "Drafting Day 1 itinerary...",
-  "Drafting Day 2 itinerary...",
-  "Drafting Day 3 itinerary...",
-  "Drafting Day 4 itinerary...",
-  "Pricing Core plan...",
-  "Pricing Premium plan...",
-  "Pricing Budget plan...",
-  "Optimising layovers and in-transit time...",
-  "Verifying visa & entry requirements...",
-  "Writing activity descriptions and local tips...",
-  "Finalising all plans...",
+  "Submitting structured requirement to itinerary engine...",
+  "Initializing itinerary workspace...",
+  "Checking generation status...",
+  "Collecting itinerary metadata...",
+  "Fetching final itinerary detail...",
+  "Validating timeline, flights, stays and activities...",
+  "Preparing proposal view...",
 ]
 
 // ─── Page ─────────────────────────────────────────────────────────────────────
@@ -628,10 +832,14 @@ const STREAM_MSGS = [
 export default function ItineraryPage() {
   const router = useRouter()
   const searchParams = useSearchParams()
-  const { structuredRequirement, activeChatId } = useChatStore()
+  const { structuredRequirement, activeChatId, chatHistory } = useChatStore()
 
   const [activeTab, setActiveTab] = useState<TabId>("core")
   const [plans, setPlans] = useState<GenerateResponse | null>(null)
+  const [itineraryNames, setItineraryNames] = useState<NamedItineraryStatus[]>([])
+  const [selectedItineraryName, setSelectedItineraryName] = useState("")
+  const [isLoadingNamedItinerary, setIsLoadingNamedItinerary] = useState(false)
+  const [itineraryCache, setItineraryCache] = useState<Record<string, GenerateResponse>>({})
   const [isGenerating, setIsGenerating] = useState(false)
   const [genError, setGenError] = useState<string | null>(null)
   const [queryInputs, setQueryInputs] = useState<Partial<Record<TabId, string>>>({})
@@ -641,6 +849,33 @@ export default function ItineraryPage() {
   const [confirming, setConfirming] = useState<{ bookingRef: string; plan: ItineraryPlan } | null>(null)
   const [streamIdx, setStreamIdx] = useState(0)
   const [streamLines, setStreamLines] = useState<string[]>([])
+  const [itineraryPrompt, setItineraryPrompt] = useState("")
+  const [isPromptStreaming, setIsPromptStreaming] = useState(false)
+  const [isExportingPdf, setIsExportingPdf] = useState(false)
+  const [isDownloadingPdf, setIsDownloadingPdf] = useState(false)
+  const [isAddingToBookings, setIsAddingToBookings] = useState(false)
+  const [chatProgressLines, setChatProgressLines] = useState<string[]>([])
+  const [chatMessages, setChatMessages] = useState<Array<{ role: "user" | "assistant"; text: string }>>([])
+
+  const activeSession = chatHistory.find((session) => session.chat_id === activeChatId)
+  const mappedTelegramId = activeSession?.telegram_user_id ?? null
+
+  const appendStreamLine = useCallback((line: string) => {
+    setStreamLines((prev) => {
+      if (prev[prev.length - 1] === line) return prev
+      return [...prev, line].slice(-8)
+    })
+  }, [])
+
+  const upsertItineraryNameTop = useCallback((name: string) => {
+    const trimmed = name.trim()
+    if (!trimmed) return
+    setItineraryNames((prev) => {
+      const rest = prev.filter((n) => n.name !== trimmed)
+      return [{ name: trimmed, status: "completed" }, ...rest]
+    })
+    setSelectedItineraryName(trimmed)
+  }, [])
 
   // Streaming simulation — cycles through STREAM_MSGS while generating
   useEffect(() => {
@@ -663,27 +898,183 @@ export default function ItineraryPage() {
     return () => clearInterval(id)
   }, [isGenerating])
 
+  const waitForCompletedItinerary = useCallback(async (threadId: string, preferredName?: string) => {
+    let firstSeenName = preferredName ?? ""
+    for (let attempt = 1; attempt <= 40; attempt++) {
+      const listRes = await fetch(`/api/itinerary/list/${encodeURIComponent(threadId)}`, { cache: "no-store" })
+      if (!listRes.ok) {
+        const text = await listRes.text()
+        throw new Error(`List failed (${listRes.status}): ${text.slice(0, 160)}`)
+      }
+
+      const listData = await listRes.json()
+      const candidates = extractNamedItineraries(listData)
+      if (candidates.length > 0 && !firstSeenName) {
+        firstSeenName = candidates[0].name
+      }
+
+      const requested = preferredName ? candidates.find((c) => c.name === preferredName) : null
+      if (requested && isCompleteStatus(requested.status)) {
+        appendStreamLine(`Itinerary ready: ${requested.name}`)
+        return requested.name
+      }
+
+      const completed = candidates.find((c) => isCompleteStatus(c.status))
+      if (completed) {
+        appendStreamLine(`Itinerary ready: ${completed.name}`)
+        return completed.name
+      }
+
+      const pendingCount = candidates.length
+      appendStreamLine(
+        pendingCount > 0
+          ? `Waiting for completion (${pendingCount} itinerary draft${pendingCount > 1 ? "s" : ""} found)...`
+          : "No itinerary listed yet, retrying..."
+      )
+
+      if (attempt === 40 && firstSeenName) {
+        appendStreamLine(`Using latest itinerary draft: ${firstSeenName}`)
+        return firstSeenName
+      }
+
+      await sleep(2500)
+    }
+
+    throw new Error("Timed out while waiting for itinerary generation")
+  }, [appendStreamLine])
+
+  const refreshItineraryNames = useCallback(async (threadId: string) => {
+    const listRes = await fetch(`/api/itinerary/list/${encodeURIComponent(threadId)}`, { cache: "no-store" })
+    if (!listRes.ok) {
+      const txt = await listRes.text().catch(() => "")
+      throw new Error(`List failed (${listRes.status}): ${txt.slice(0, 180)}`)
+    }
+    const listData = await listRes.json()
+    const names = extractNamedItineraries(listData)
+    setItineraryNames(names)
+    return names
+  }, [])
+
+  const loadItineraryByName = useCallback(async (threadId: string, name: string) => {
+    const cached = itineraryCache[name]
+    if (cached) {
+      setPlans(cached)
+      setSelectedItineraryName(name)
+      return
+    }
+
+    setIsLoadingNamedItinerary(true)
+    try {
+      const detailRes = await fetch(
+        `/api/itinerary/detail/${encodeURIComponent(threadId)}/${encodeURIComponent(name)}`,
+        { cache: "no-store" }
+      )
+
+      if (!detailRes.ok) {
+        const txt = await detailRes.text().catch(() => "")
+        throw new Error(`Detail failed (${detailRes.status}): ${txt.slice(0, 180)}`)
+      }
+
+      const detailData = await detailRes.json()
+      const normalized = normalizeGenerateResponse(detailData)
+      if (!normalized) {
+        throw new Error("Received itinerary detail in an unexpected format")
+      }
+
+      setPlans(normalized)
+      setSelectedItineraryName(name)
+      setItineraryCache((prev) => ({ ...prev, [name]: normalized }))
+    } finally {
+      setIsLoadingNamedItinerary(false)
+    }
+  }, [itineraryCache])
+
   const generate = useCallback(async () => {
     if (!structuredRequirement) {
       toast.error("No structured requirement found. Open a chat first.")
       return
     }
+    if (!activeChatId) {
+      toast.error("No active chat found. Open the chat thread and try again.")
+      return
+    }
+
     setIsGenerating(true)
     setGenError(null)
     setPlans(null)
+    setItineraryNames([])
+    setSelectedItineraryName("")
+    setItineraryCache({})
+    setActiveTab("core")
+    setStreamLines(["Submitting structured requirement to itinerary engine..."])
+
     try {
-      const res = await fetch("/api/itinerary/generate", {
+      const res = await fetch("/api/itinerary/create-from-requirement", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ structured_requirement: structuredRequirement }),
+        body: JSON.stringify({
+          structured_requirement: structuredRequirement,
+          thread_id: activeChatId,
+          profile: "standard",
+          use_llm: true,
+          use_live: true,
+        }),
       })
       if (!res.ok) {
         const d = await res.json().catch(() => ({}))
         throw new Error((d as { error?: string }).error ?? `HTTP ${res.status}`)
       }
-      const data = await res.json() as GenerateResponse
-      setPlans(data)
-      toast.success(`Generated in ${data.elapsed_seconds?.toFixed(1) ?? "?"}s`)
+
+      const created = await res.json() as Record<string, unknown>
+      appendStreamLine("Request accepted. Tracking itinerary progress...")
+
+      const immediate = normalizeGenerateResponse(created)
+      if (immediate) {
+        setPlans(immediate)
+        const immediateName = asString(created.itinerary_name ?? created.name)
+        if (immediateName) {
+          upsertItineraryNameTop(immediateName)
+          setItineraryCache({ [immediateName]: immediate })
+        }
+        if (activeChatId) {
+          try {
+            await refreshItineraryNames(activeChatId)
+          } catch {
+            // non-fatal; details already shown
+          }
+        }
+        toast.success("Itinerary generated")
+        return
+      }
+
+      const preferredName = asString(created.itinerary_name ?? created.name)
+      const itineraryName = await waitForCompletedItinerary(activeChatId, preferredName)
+
+      appendStreamLine(`Fetching itinerary detail for ${itineraryName}...`)
+      const detailRes = await fetch(
+        `/api/itinerary/detail/${encodeURIComponent(activeChatId)}/${encodeURIComponent(itineraryName)}`,
+        { cache: "no-store" }
+      )
+
+      if (!detailRes.ok) {
+        const text = await detailRes.text()
+        throw new Error(`Detail failed (${detailRes.status}): ${text.slice(0, 160)}`)
+      }
+
+      const detailData = await detailRes.json()
+      const normalized = normalizeGenerateResponse(detailData)
+      if (!normalized) {
+        throw new Error("Received itinerary detail in an unexpected format")
+      }
+
+      setPlans(normalized)
+      upsertItineraryNameTop(itineraryName)
+      setItineraryCache((prev) => ({ ...prev, [itineraryName]: normalized }))
+      await refreshItineraryNames(activeChatId)
+      if (normalized.core_itinerary) setActiveTab("core")
+      else if (normalized.premium_itinerary) setActiveTab("premium")
+      else if (normalized.budget_itinerary) setActiveTab("budget")
+      toast.success("Itinerary loaded")
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Unknown error"
       setGenError(msg)
@@ -691,7 +1082,7 @@ export default function ItineraryPage() {
     } finally {
       setIsGenerating(false)
     }
-  }, [structuredRequirement])
+  }, [activeChatId, appendStreamLine, refreshItineraryNames, setActiveTab, structuredRequirement, upsertItineraryNameTop, waitForCompletedItinerary])
 
   // Auto-generate when redirected from /chats with ?autoGenerate=true
   useEffect(() => {
@@ -748,7 +1139,394 @@ export default function ItineraryPage() {
     }
   }
 
+  const sendItineraryPrompt = useCallback(async () => {
+    const message = itineraryPrompt.trim()
+    if (!message) return
+    if (!activeChatId) {
+      toast.error("No active chat found. Open a chat first.")
+      return
+    }
+    if (isPromptStreaming) return
+
+    setIsPromptStreaming(true)
+    setChatMessages((prev) => [...prev, { role: "user", text: message }])
+    setChatProgressLines(["Submitting itinerary chat query..."])
+
+    try {
+      const res = await fetch("/api/itinerary/chat/stream", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          message,
+          thread_id: activeChatId,
+          profile: "standard",
+          use_llm: true,
+          use_live: true,
+        }),
+      })
+
+      if (!res.ok || !res.body) {
+        let msg = `Itinerary chat stream failed (${res.status})`
+        try {
+          const errJson = await res.json() as { error?: string; detail?: string; tried?: string[] }
+          const triedHint = errJson.tried?.length ? ` Tried: ${errJson.tried.join(" | ")}` : ""
+          const detailHint = errJson.detail ? ` Detail: ${errJson.detail.slice(0, 180)}` : ""
+          msg = `${errJson.error ?? msg}.${detailHint}${triedHint}`
+        } catch {
+          const txt = await res.text().catch(() => "")
+          msg = `${msg}: ${txt.slice(0, 180)}`
+        }
+        throw new Error(msg)
+      }
+
+      const reader = res.body.getReader()
+      const decoder = new TextDecoder()
+      let buffer = ""
+      let finalTurn: Record<string, unknown> | null = null
+
+      while (true) {
+        const { value, done } = await reader.read()
+        if (done) break
+
+        buffer += decoder.decode(value, { stream: true })
+        const chunks = buffer.split("\n\n")
+        buffer = chunks.pop() ?? ""
+
+        for (const chunk of chunks) {
+          const parsed = parseItineraryChatStreamEvent(chunk)
+          if (parsed.progress) {
+            setChatProgressLines((prev) => {
+              if (prev[prev.length - 1] === parsed.progress) return prev
+              return [...prev, parsed.progress!].slice(-12)
+            })
+          }
+          if (parsed.finalPayload) finalTurn = parsed.finalPayload
+        }
+      }
+
+      // Flush any trailing chunk not terminated by a double newline.
+      if (buffer.trim()) {
+        const parsed = parseItineraryChatStreamEvent(buffer)
+        if (parsed.progress) {
+          setChatProgressLines((prev) => {
+            if (prev[prev.length - 1] === parsed.progress) return prev
+            return [...prev, parsed.progress!].slice(-12)
+          })
+        }
+        if (parsed.finalPayload) finalTurn = parsed.finalPayload
+      }
+
+      if (!finalTurn) {
+        throw new Error("No completed turn payload received from itinerary stream")
+      }
+
+      const assistantText = extractAssistantResponseText(finalTurn)
+      setChatMessages((prev) => [...prev, { role: "assistant", text: assistantText }])
+
+      const itineraryName = extractItineraryNameFromTurn(finalTurn)
+      if (!itineraryName) {
+        setChatProgressLines((prev) => [...prev, "No itinerary name found in stream output."])
+        toast("No itinerary name found in response", { icon: "⚠️" })
+        return
+      }
+
+      setChatProgressLines((prev) => [...prev, `Fetching itinerary detail: ${itineraryName}`])
+
+      const detailRes = await fetch(
+        `/api/itinerary/detail/${encodeURIComponent(activeChatId)}/${encodeURIComponent(itineraryName)}`,
+        { cache: "no-store" }
+      )
+
+      if (!detailRes.ok) {
+        let msg = `Detail fetch failed (${detailRes.status})`
+        try {
+          const errJson = await detailRes.json() as { error?: string; detail?: string; tried?: string[] }
+          const triedHint = errJson.tried?.length ? ` Tried: ${errJson.tried.join(" | ")}` : ""
+          const detailHint = errJson.detail ? ` Detail: ${errJson.detail.slice(0, 180)}` : ""
+          msg = `${errJson.error ?? msg}.${detailHint}${triedHint}`
+        } catch {
+          const txt = await detailRes.text().catch(() => "")
+          msg = `${msg}: ${txt.slice(0, 180)}`
+        }
+        throw new Error(msg)
+      }
+
+      const detailData = await detailRes.json()
+      const normalized = normalizeGenerateResponse(detailData)
+      if (!normalized) {
+        throw new Error("Updated itinerary returned in unsupported format")
+      }
+
+      setPlans(normalized)
+      upsertItineraryNameTop(itineraryName)
+      setItineraryCache((prev) => ({ ...prev, [itineraryName]: normalized }))
+      await refreshItineraryNames(activeChatId)
+      setActiveTab("core")
+      setItineraryPrompt("")
+      toast.success("Itinerary updated from conversational query")
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to process itinerary query"
+      setChatMessages((prev) => [...prev, { role: "assistant", text: `Unable to process update: ${msg}` }])
+      toast.error(msg)
+    } finally {
+      setIsPromptStreaming(false)
+    }
+  }, [activeChatId, isPromptStreaming, itineraryPrompt, refreshItineraryNames, upsertItineraryNameTop])
+
+  const exportPdfAndSend = useCallback(async () => {
+    if (!activeChatId) {
+      toast.error("No active chat found")
+      return
+    }
+
+    if (!mappedTelegramId) {
+      toast.error("No mapped Telegram customer for this chat")
+      return
+    }
+
+    if (!currentPlan) {
+      toast.error("No itinerary is currently selected")
+      return
+    }
+
+    if (isExportingPdf) return
+
+    setIsExportingPdf(true)
+    try {
+      const itineraryForExport: Record<string, unknown> = {
+        name: selectedItineraryName || `${activeTab}-plan`,
+        summary: currentPlan.summary,
+        metadata: currentPlan.metadata ?? {},
+        plan_type: currentPlan.plan_type,
+        total_estimated_cost: currentPlan.total_estimated_cost ?? null,
+        days: currentPlan.days,
+      }
+
+      const assistantSummary = [...chatMessages].reverse().find((m) => m.role === "assistant")?.text ?? ""
+
+      const res = await fetch("/api/itinerary/export-pdf-send", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          chat_id: activeChatId,
+          itinerary_name: selectedItineraryName || `${activeTab}-plan`,
+          itinerary_thread_id: activeChatId,
+          itinerary: itineraryForExport,
+          assistant_summary: assistantSummary,
+        }),
+      })
+
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string
+        attempts?: Array<{ endpoint?: string; mode?: string; status?: number; detail?: unknown }>
+      }
+      if (!res.ok) {
+        const firstAttempt = data.attempts?.[0]
+        const firstDetail =
+          typeof firstAttempt?.detail === "string"
+            ? firstAttempt.detail
+            : firstAttempt?.detail && typeof firstAttempt.detail === "object"
+              ? JSON.stringify(firstAttempt.detail)
+              : ""
+        const detailSuffix = firstDetail ? ` (${firstDetail.slice(0, 140)})` : ""
+        throw new Error(data.error ?? `PDF export failed (${res.status})${detailSuffix}`)
+      }
+
+      toast.success("PDF exported and sent to Telegram customer")
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to export and send PDF"
+      toast.error(msg)
+    } finally {
+      setIsExportingPdf(false)
+    }
+  }, [
+    activeChatId,
+    activeTab,
+    chatMessages,
+    currentPlan,
+    isExportingPdf,
+    mappedTelegramId,
+    selectedItineraryName,
+  ])
+
+  const downloadPdf = useCallback(async () => {
+    if (!activeChatId) {
+      toast.error("No active chat found")
+      return
+    }
+
+    if (!currentPlan) {
+      toast.error("No itinerary is currently selected")
+      return
+    }
+
+    if (isDownloadingPdf) return
+
+    setIsDownloadingPdf(true)
+    try {
+      const itineraryForExport: Record<string, unknown> = {
+        name: selectedItineraryName || `${activeTab}-plan`,
+        summary: currentPlan.summary,
+        metadata: currentPlan.metadata ?? {},
+        plan_type: currentPlan.plan_type,
+        total_estimated_cost: currentPlan.total_estimated_cost ?? null,
+        days: currentPlan.days,
+      }
+
+      const assistantSummary = [...chatMessages].reverse().find((m) => m.role === "assistant")?.text ?? ""
+
+      const res = await fetch("/api/itinerary/export-pdf-send", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          chat_id: activeChatId,
+          itinerary_name: selectedItineraryName || `${activeTab}-plan`,
+          itinerary_thread_id: activeChatId,
+          itinerary: itineraryForExport,
+          assistant_summary: assistantSummary,
+          download_only: true,
+        }),
+      })
+
+      if (!res.ok) {
+        const err = (await res.json().catch(() => ({}))) as { error?: string }
+        throw new Error(err.error ?? `Download failed (${res.status})`)
+      }
+
+      const blob = await res.blob()
+      const cd = res.headers.get("content-disposition") ?? ""
+      const filenameMatch = cd.match(/filename=\"?([^\";]+)\"?/i)
+      const fileName = filenameMatch?.[1] || `itinerary-${Date.now()}.pdf`
+
+      const url = window.URL.createObjectURL(blob)
+      const a = document.createElement("a")
+      a.href = url
+      a.download = fileName
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      window.URL.revokeObjectURL(url)
+
+      toast.success("PDF downloaded")
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to download PDF"
+      toast.error(msg)
+    } finally {
+      setIsDownloadingPdf(false)
+    }
+  }, [
+    activeChatId,
+    activeTab,
+    chatMessages,
+    currentPlan,
+    isDownloadingPdf,
+    selectedItineraryName,
+  ])
+
+  const addBasicTripToDashboard = useCallback(async () => {
+    if (!activeChatId) {
+      toast.error("No active chat found")
+      return
+    }
+
+    if (!currentPlan) {
+      toast.error("No itinerary is currently selected")
+      return
+    }
+
+    if (isAddingToBookings) return
+
+    setIsAddingToBookings(true)
+    try {
+      const basicDays = currentPlan.days
+      const fallbackDays = basicDays.length > 0
+        ? basicDays
+        : [{
+            day: 1,
+            date: "",
+            city: "Destination",
+            hotel: {
+              name: "TBD Hotel",
+              star_rating: "4",
+              price_per_night: { amount: 12000, currency: "INR" },
+            },
+            flights: [],
+            activities: [],
+            meals: [],
+          }]
+
+      const totalAmount = Math.max(
+        1,
+        Math.round(
+          currentPlan.total_estimated_cost?.amount ??
+          fallbackDays.reduce((sum, d) => sum + (d.hotel?.price_per_night?.amount ?? 0), 0)
+        )
+      )
+
+      const plan = {
+        ...currentPlan,
+        summary: `Basic trip: ${currentPlan.summary}`,
+        days: fallbackDays,
+        total_estimated_cost: {
+          amount: totalAmount,
+          currency: currentPlan.total_estimated_cost?.currency ?? "INR",
+        },
+      }
+
+      const bookingRef = `BK-${Math.random().toString(36).slice(2, 8).toUpperCase()}`
+      const res = await fetch("/api/itinerary/save", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          chat_id: activeChatId,
+          plan,
+          tab_id: activeTab,
+          booking_ref: bookingRef,
+        }),
+      })
+
+      const data = (await res.json().catch(() => ({}))) as { error?: string }
+      if (!res.ok) {
+        throw new Error(data.error ?? `Failed to add booking (${res.status})`)
+      }
+
+      toast.success("Basic trip added to dashboard bookings")
+      router.push("/dashboard")
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to add booking"
+      toast.error(msg)
+    } finally {
+      setIsAddingToBookings(false)
+    }
+  }, [activeChatId, activeTab, currentPlan, isAddingToBookings])
+
+  useEffect(() => {
+    if (!activeChatId) {
+      setItineraryNames([])
+      setSelectedItineraryName("")
+      return
+    }
+
+    let mounted = true
+    void (async () => {
+      try {
+        const names = await refreshItineraryNames(activeChatId)
+        if (!mounted || names.length === 0) return
+
+        const preferred = selectedItineraryName || names[names.length - 1].name
+        if (preferred) {
+          await loadItineraryByName(activeChatId, preferred)
+        }
+      } catch {
+        // keep existing UI state if list fetch fails
+      }
+    })()
+
+    return () => { mounted = false }
+  }, [activeChatId, loadItineraryByName, refreshItineraryNames, selectedItineraryName])
+
   return (
+    <>
     <div className="flex h-screen bg-[#F5EFE6] overflow-hidden">
 
       {/* ── Booking Confirmed overlay ── */}
@@ -847,6 +1625,35 @@ export default function ItineraryPage() {
           )}
         </div>
 
+        {/* Named itinerary list from backend */}
+        {activeChatId && itineraryNames.length > 0 && (
+          <div className="flex-shrink-0 px-6 py-3 bg-white border-b border-[#EDE4D6]">
+            <div className="flex items-center gap-2.5 overflow-x-auto">
+              <span className="text-[10px] font-semibold text-[#8B6347] whitespace-nowrap">Itineraries:</span>
+              {itineraryNames.map((item, idx) => {
+                const isSelected = selectedItineraryName === item.name
+                return (
+                  <button
+                    key={`${item.name}-${idx}`}
+                    onClick={() => void loadItineraryByName(activeChatId, item.name)}
+                    disabled={isLoadingNamedItinerary}
+                    className={cn(
+                      "whitespace-nowrap rounded-full border px-3 py-1.5 text-[11px] font-semibold transition-colors disabled:opacity-60",
+                      isSelected
+                        ? "bg-[#3D2814] text-[#F5EFE6] border-[#3D2814]"
+                        : "bg-[#FDFAF6] text-[#5C4033] border-[#D4C5B0] hover:border-[#8B6347]"
+                    )}
+                    title={item.name}
+                  >
+                    {item.name}
+                  </button>
+                )
+              })}
+              {isLoadingNamedItinerary && <Loader2 size={12} className="animate-spin text-[#8B6347]" />}
+            </div>
+          </div>
+        )}
+
         {/* Scrollable content */}
         <ScrollArea className="flex-1">
           <div className="p-6">
@@ -878,7 +1685,7 @@ export default function ItineraryPage() {
                 </div>
                 <p className="text-sm font-semibold text-[#3D2814]">Ready to generate</p>
                 <p className="text-xs text-[#8B6347] max-w-xs">
-                  Trip requirements loaded. Click &ldquo;Generate Itinerary&rdquo; to create Core, Premium &amp; Budget plans in parallel.
+                  Trip requirements loaded. Click &ldquo;Generate Itinerary&rdquo; to create and load the latest itinerary.
                 </p>
                 <p className="text-[10px] text-[#B09880]">Usually takes 1–2 minutes</p>
               </div>
@@ -1045,130 +1852,75 @@ export default function ItineraryPage() {
                       ))}
                     </div>
 
-                    {/* Query box */}
+                    {/* Conversational Itinerary Prompt */}
                     <div className={cn(
                       "rounded-2xl border p-5",
-                      isUpgraded
-                        ? activeTab === "persona"
-                          ? "bg-gradient-to-br from-[#0D2137] to-[#1A3A5C] border-[#2D6A9F]/30"
-                          : activeTab === "premium"
-                          ? "bg-gradient-to-br from-[#1A0E05] to-[#2C1A0E] border-[#C9A84C]/30"
-                          : "bg-[#F0F9F0] border-[#B8DDB8]"
+                      activeTab === "persona"
+                        ? "bg-gradient-to-br from-[#0D2137] to-[#1A3A5C] border-[#2D6A9F]/30"
+                        : activeTab === "premium"
+                        ? "bg-gradient-to-br from-[#1A0E05] to-[#2C1A0E] border-[#C9A84C]/30"
                         : "bg-white border-[#D4C5B0]"
                     )}>
                       <p className={cn(
                         "text-xs font-semibold mb-3",
-                        isUpgraded
-                          ? activeTab === "persona" ? "text-[#7EC8FF]" : activeTab === "premium" ? "text-[#C9A84C]" : "text-green-700"
-                          : "text-[#3D2814]"
+                        activeTab === "persona" ? "text-[#7EC8FF]" : activeTab === "premium" ? "text-[#C9A84C]" : "text-[#3D2814]"
                       )}>
-                        Ask a modification query
+                        Conversational Itinerary Query
                       </p>
-                      {isUpgraded ? (
-                        <div className="space-y-3">
-                          <div className="flex items-start gap-2.5">
-                            <div className={cn(
-                              "w-6 h-6 rounded-full flex items-center justify-center flex-shrink-0 mt-0.5",
-                              activeTab === "persona" ? "bg-[#2D6A9F]/30" : "bg-[#EDE4D6]"
-                            )}>
-                              <User size={11} className={activeTab === "persona" ? "text-[#7EC8FF]" : "text-[#5C4033]"} />
-                            </div>
-                            <div className={cn(
-                              "flex-1 rounded-xl border px-3 py-2",
-                              activeTab === "persona" ? "bg-[#1A3A5C] border-[#2D6A9F]/30" : "bg-[#FDFAF6] border-[#D4C5B0]"
-                            )}>
-                              <p className={cn("text-xs", activeTab === "persona" ? "text-[#A8C8E0]" : "text-[#5C4033]")}>{queryInput}</p>
-                            </div>
-                          </div>
-                          <div className="flex items-start gap-2.5">
-                            <div className={cn(
-                              "w-6 h-6 rounded-full flex items-center justify-center flex-shrink-0 mt-0.5",
-                              activeTab === "persona" ? "bg-[#4DA3E0]/20" : "bg-[#EDE4D6]"
-                            )}>
-                              <Sparkles size={11} className={activeTab === "persona" ? "text-[#4DA3E0]" : "text-[#8B6347]"} />
-                            </div>
-                            <div className={cn(
-                              "flex-1 rounded-xl border px-3 py-2 space-y-1",
-                              activeTab === "persona" ? "bg-[#0D2137] border-[#2D6A9F]/20" : "bg-[#FDFAF6] border-[#D4C5B0]"
-                            )}>
-                              <p className={cn("text-xs font-semibold", activeTab === "persona" ? "text-[#7EC8FF]" : "text-green-700")}>Hotel upgrade applied ✓</p>
-                              <p className={cn("text-[11px]", activeTab === "persona" ? "text-[#A8C8E0]" : "text-[#5C4033]")}>
-                                Days 4 &amp; 5 hotel updated to{" "}
-                                <span className={cn("font-semibold", activeTab === "persona" ? "text-[#7EC8FF]" : "text-[#3D2814]")}>
-                                  The Fullerton Hotel Singapore
-                                </span>{" "}
-                                (5★) at ₹40,000/night. Total cost revised to{" "}
-                                <span className="font-semibold">
-                                  {activeTab === "budget" ? "₹4,10,000" : fmt((basePlan?.total_estimated_cost?.amount ?? 0) + 60000, basePlan?.total_estimated_cost?.currency)}
-                                </span>.
-                              </p>
-
-                              {/* Full updated itinerary breakdown */}
-                              <div className={cn(
-                                "mt-3 rounded-lg border divide-y text-[10px]",
-                                activeTab === "persona" ? "border-[#2D6A9F]/30 divide-[#2D6A9F]/20" : "border-[#D4C5B0] divide-[#EDE4D6]"
-                              )}>
-                                <p className={cn("px-2.5 py-1.5 font-semibold tracking-wide", activeTab === "persona" ? "text-[#7EC8FF]" : "text-[#3D2814]")}>FULL UPDATED ITINERARY</p>
-                                {currentPlan?.days.map((d) => {
-                                  const upgraded = d.day === 4 || d.day === 5
-                                  return (
-                                    <div key={d.day} className="flex items-start gap-2 px-2.5 py-1.5">
-                                      <span className={cn(
-                                        "flex-shrink-0 w-5 h-5 rounded-full flex items-center justify-center font-bold text-[9px]",
-                                        upgraded
-                                          ? activeTab === "persona" ? "bg-[#4DA3E0]/30 text-[#7EC8FF]" : "bg-green-100 text-green-700"
-                                          : activeTab === "persona" ? "bg-[#2D6A9F]/20 text-[#A8C8E0]" : "bg-[#EDE4D6] text-[#5C4033]"
-                                      )}>{d.day}</span>
-                                      <div className="flex-1 min-w-0">
-                                        <span className={cn(
-                                          "font-semibold",
-                                          activeTab === "persona" ? "text-[#A8C8E0]" : "text-[#3D2814]"
-                                        )}>{d.city}</span>
-                                        {d.hotel && (
-                                          <span className={cn(
-                                            "ml-1.5",
-                                            upgraded
-                                              ? activeTab === "persona" ? "text-[#7EC8FF] font-semibold" : "text-green-700 font-semibold"
-                                              : activeTab === "persona" ? "text-[#A8C8E0]/70" : "text-[#8B6347]"
-                                          )}>
-                                            • {d.hotel.name ?? "Hotel"}{upgraded ? " ⬆️" : ""}
-                                          </span>
-                                        )}
-                                        {d.flights.length > 0 && (
-                                          <span className={cn("ml-1.5", activeTab === "persona" ? "text-[#7EC8FF]/60" : "text-[#8B6347]")}>
-                                            • {d.flights.length} flight{d.flights.length > 1 ? "s" : ""}
-                                          </span>
-                                        )}
-                                        {d.activities.length > 0 && (
-                                          <span className={cn("ml-1.5", activeTab === "persona" ? "text-[#A8C8E0]/70" : "text-[#8B6347]")}>
-                                            • {d.activities.length} activit{d.activities.length > 1 ? "ies" : "y"}
-                                          </span>
-                                        )}
-                                      </div>
-                                    </div>
-                                  )
-                                })}
+                      <div className="space-y-3">
+                        {chatMessages.length > 0 && (
+                          <div className="space-y-2 max-h-64 overflow-auto pr-1">
+                            {chatMessages.map((m, idx) => (
+                              <div key={`${m.role}-${idx}-${m.text.slice(0, 20)}`} className={cn("flex", m.role === "user" ? "justify-end" : "justify-start")}>
+                                <div className={cn(
+                                  "max-w-[90%] rounded-xl px-3 py-2 text-xs whitespace-pre-wrap",
+                                  m.role === "user"
+                                    ? "bg-[#3D2814] text-[#F5EFE6]"
+                                    : activeTab === "persona"
+                                      ? "bg-[#0D2137] border border-[#2D6A9F]/30 text-[#A8C8E0]"
+                                      : "bg-[#FDFAF6] border border-[#D4C5B0] text-[#5C4033]"
+                                )}>
+                                  {m.text}
+                                </div>
                               </div>
-                            </div>
+                            ))}
                           </div>
-                        </div>
-                      ) : (
+                        )}
+
+                        {chatProgressLines.length > 0 && (
+                          <div className="rounded-lg border border-[#EDE4D6] bg-[#FDFAF6] p-2 space-y-1">
+                            {chatProgressLines.map((line, idx) => (
+                              <div key={`${idx}-${line}`} className="text-[11px] text-[#5C4033] flex items-center gap-1.5">
+                                {isPromptStreaming && idx === chatProgressLines.length - 1 ? (
+                                  <Loader2 size={10} className="animate-spin text-[#8B6347]" />
+                                ) : (
+                                  <CheckCircle2 size={10} className="text-green-600" />
+                                )}
+                                <span>{line}</span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
                         <div className="flex gap-2">
                           <input
                             type="text"
-                            value={queryInput}
-                            onChange={(e) => setQueryInputs((prev) => ({ ...prev, [activeTab]: e.target.value }))}
+                            value={itineraryPrompt}
+                            onChange={(e) => setItineraryPrompt(e.target.value)}
                             onKeyDown={(e) => {
-                              if (e.key === "Enter" && queryInput.trim()) {
-                                setUpgradedTabs((prev) => ({ ...prev, [activeTab]: true }))
+                              if (e.key === "Enter") {
+                                e.preventDefault()
+                                void sendItineraryPrompt()
                               }
                             }}
+                            placeholder="Example: Make this itinerary premium by increasing budget by 10%"
                             className="flex-1 text-xs px-3 py-2 rounded-lg border border-[#D4C5B0] bg-[#FDFAF6] text-[#3D2814] placeholder:text-[#B09880] focus:outline-none focus:ring-2 focus:ring-[#3D2814]/20 focus:border-[#3D2814]"
                           />
                           <button
-                            onClick={() => { if (queryInput.trim()) setUpgradedTabs((prev) => ({ ...prev, [activeTab]: true })) }}
+                            onClick={() => void sendItineraryPrompt()}
+                            disabled={isPromptStreaming || !itineraryPrompt.trim()}
                             className={cn(
-                              "px-3 py-2 rounded-lg text-xs font-semibold transition-colors flex-shrink-0",
+                              "px-3 py-2 rounded-lg text-xs font-semibold transition-colors flex-shrink-0 disabled:opacity-60 disabled:cursor-not-allowed",
                               activeTab === "premium"
                                 ? "bg-[#C9A84C] text-[#1A0E05] hover:bg-[#D4B85C]"
                                 : activeTab === "persona"
@@ -1176,10 +1928,44 @@ export default function ItineraryPage() {
                                 : "bg-[#3D2814] text-[#F5EFE6] hover:bg-[#5C4033]"
                             )}
                           >
-                            Apply
+                            {isPromptStreaming ? "Updating..." : "Send"}
+                          </button>
+                          <button
+                            onClick={() => void exportPdfAndSend()}
+                            disabled={!currentPlan || !mappedTelegramId || isExportingPdf}
+                            className="px-3 py-2 rounded-lg text-xs font-semibold transition-colors flex-shrink-0 disabled:opacity-60 disabled:cursor-not-allowed bg-[#1A3A5C] text-[#E0F2FF] hover:bg-[#2D6A9F]"
+                            title={!mappedTelegramId ? "No mapped Telegram customer" : "Export PDF and send to Telegram"}
+                          >
+                            <span className="inline-flex items-center gap-1.5">
+                              {isExportingPdf ? <Loader2 size={11} className="animate-spin" /> : <FileDown size={11} />}
+                              {isExportingPdf ? "Sending..." : "Export PDF"}
+                            </span>
+                          </button>
+                          <button
+                            onClick={() => void downloadPdf()}
+                            disabled={!currentPlan || isDownloadingPdf}
+                            className="px-3 py-2 rounded-lg text-xs font-semibold transition-colors flex-shrink-0 disabled:opacity-60 disabled:cursor-not-allowed bg-[#EDE4D6] text-[#3D2814] hover:bg-[#DCCDBA]"
+                            title="Download itinerary PDF"
+                          >
+                            <span className="inline-flex items-center gap-1.5">
+                              {isDownloadingPdf ? <Loader2 size={11} className="animate-spin" /> : <FileDown size={11} />}
+                              {isDownloadingPdf ? "Downloading..." : "Download PDF"}
+                            </span>
                           </button>
                         </div>
-                      )}
+                        {!mappedTelegramId && (
+                          <p className="text-[11px] text-[#8B6347]">Telegram customer mapping is missing for this chat, so PDF send is unavailable.</p>
+                        )}
+                        <button
+                          onClick={() => void addBasicTripToDashboard()}
+                          disabled={!currentPlan || isAddingToBookings}
+                          className="w-full h-9 px-3 rounded bg-[#F0ECE6] text-[#3D2814] text-xs font-semibold hover:bg-[#E4DCCF] disabled:opacity-60 inline-flex items-center justify-center gap-1"
+                          title="Add a compact trip record to dashboard bookings"
+                        >
+                          {isAddingToBookings ? <Loader2 size={12} className="animate-spin" /> : <BookOpen size={12} />}
+                          {isAddingToBookings ? "Adding To Dashboard..." : "Add Basic Trip To Dashboard Bookings"}
+                        </button>
+                      </div>
                     </div>
 
                     {/* Send proposal footer */}
@@ -1233,5 +2019,8 @@ export default function ItineraryPage() {
         </ScrollArea>
       </div>
     </div>
+
+    <TelegramPopup />
+    </>
   )
 }

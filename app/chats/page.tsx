@@ -1,8 +1,10 @@
 "use client"
 
 import { useEffect, useRef } from "react"
+import Link from "next/link"
 import { Sidebar } from "@/components/dashboard/Sidebar"
 import { ChatWindow } from "@/components/dashboard/ChatWindow"
+import { TelegramPopup } from "@/components/dashboard/TelegramPopup"
 import { useChatStore } from "@/store/chat-store"
 import { cn } from "@/lib/utils"
 
@@ -65,8 +67,18 @@ export default function ChatsPage() {
 
       {/* ── Chat Window ── */}
       <main className="flex-1 flex flex-col h-full min-w-0 bg-white shadow-[-1px_0_0_0_#D4C5B0]">
+        <div className="h-11 px-4 border-b border-[#D4C5B0] bg-[#FDFAF6] flex items-center justify-end">
+          <Link
+            href="/dashboard"
+            className="inline-flex items-center h-8 px-3 rounded-md border border-[#D4C5B0] bg-white text-[#5C4033] text-xs font-semibold hover:border-[#8B6347] hover:text-[#3D2814] transition-colors"
+          >
+            Go to Dashboard
+          </Link>
+        </div>
         <ChatWindow />
       </main>
+
+      <TelegramPopup />
     </div>
   )
 }

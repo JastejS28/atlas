@@ -23,6 +23,10 @@ interface ChatStore {
   isUploading: boolean
   uploadProgress: number
   editingRequirement: StructuredRequirement | null
+  telegramSharedContext: string | null
+  chatInputDraft: string
+  chatInputDraftAutoSend: boolean
+  telegramUploadNotice: string | null
 
   // sidebar state
   chatHistory: ChatSession[]
@@ -42,6 +46,12 @@ interface ChatStore {
   setIsUploading: (v: boolean) => void
   setUploadProgress: (v: number) => void
   setEditingRequirement: (data: StructuredRequirement | null) => void
+  setTelegramSharedContext: (text: string | null) => void
+  clearTelegramSharedContext: () => void
+  setChatInputDraft: (text: string) => void
+  setChatInputDraftAutoSend: (v: boolean) => void
+  setTelegramUploadNotice: (text: string | null) => void
+  clearTelegramUploadNotice: () => void
   updateEditingField: (path: string[], value: unknown) => void
   setChatHistory: (sessions: ChatSession[]) => void
   addChatSession: (session: ChatSession) => void
@@ -65,6 +75,10 @@ export const useChatStore = create<ChatStore>()(
       isUploading: false,
       uploadProgress: 0,
       editingRequirement: null,
+      telegramSharedContext: null,
+      chatInputDraft: "",
+      chatInputDraftAutoSend: false,
+      telegramUploadNotice: null,
       chatHistory: [],
       isSidebarOpen: true,
       messageCache: {},
@@ -88,6 +102,12 @@ export const useChatStore = create<ChatStore>()(
       setIsUploading: (v) => set((s) => { s.isUploading = v }),
       setUploadProgress: (v) => set((s) => { s.uploadProgress = v }),
       setEditingRequirement: (data) => set((s) => { s.editingRequirement = data }),
+      setTelegramSharedContext: (text) => set((s) => { s.telegramSharedContext = text }),
+      clearTelegramSharedContext: () => set((s) => { s.telegramSharedContext = null }),
+      setChatInputDraft: (text) => set((s) => { s.chatInputDraft = text }),
+      setChatInputDraftAutoSend: (v) => set((s) => { s.chatInputDraftAutoSend = v }),
+      setTelegramUploadNotice: (text) => set((s) => { s.telegramUploadNotice = text }),
+      clearTelegramUploadNotice: () => set((s) => { s.telegramUploadNotice = null }),
       updateEditingField: (path, value) =>
         set((s) => {
           if (!s.editingRequirement) return
@@ -108,6 +128,10 @@ export const useChatStore = create<ChatStore>()(
           s.metadata = null
           s.messages = []
           s.editingRequirement = null
+          s.telegramSharedContext = null
+          s.chatInputDraft = ""
+          s.chatInputDraftAutoSend = false
+          s.telegramUploadNotice = null
         }),
       cacheMessages: (chatId, msgs) =>
         set((s) => { s.messageCache[chatId] = msgs }),
@@ -122,6 +146,7 @@ export const useChatStore = create<ChatStore>()(
         chatHistory: s.chatHistory,
         messageCache: s.messageCache,
         isSidebarOpen: s.isSidebarOpen,
+        structuredRequirement: s.structuredRequirement,
       }),
     }
   )

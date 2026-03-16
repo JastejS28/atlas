@@ -21,6 +21,301 @@ import { ScrollArea } from "@/components/ui/scroll-area"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
 import type { Message, ChatFlowResponse, StructuredRequirement } from "@/lib/types"
 
+type ParsedGeneralStreamEvent = {
+  progress?: string
+  answerChunk?: string
+  replaceAnswer?: boolean
+  done?: boolean
+}
+
+function cleanGeneralText(value: string): string {
+  return value
+    .replace(/\*\*/g, "")
+    .replace(/^#{1,6}\s+/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+}
+
+function pushUnique(items: string[], value: string) {
+  const cleaned = cleanGeneralText(value)
+  if (!cleaned) return
+  if (!items.includes(cleaned)) items.push(cleaned)
+}
+
+function formatGeneralTextResponse(raw: string): string {
+  const text = raw.replace(/\r/g, "").trim()
+  if (!text) return ""
+
+  const summaryParts: string[] = []
+  const highlights: string[] = []
+  const sources: string[] = []
+  const notes: string[] = []
+  let conflictsLine = ""
+
+  let section: "summary" | "highlights" | "sources" | "notes" = "summary"
+  const lines = text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean)
+
+  for (const line of lines) {
+    const lower = line.toLowerCase()
+
+    if (lower.startsWith("conflicts:")) {
+      conflictsLine = cleanGeneralText(line)
+      continue
+    }
+    if (lower.startsWith("highlights:")) {
+      section = "highlights"
+      continue
+    }
+    if (lower.startsWith("sources:")) {
+      section = "sources"
+      continue
+    }
+    if (lower.startsWith("notes:")) {
+      section = "notes"
+      continue
+    }
+
+    const stripped = line.replace(/^[-*]\s+/, "")
+    if (!stripped || stripped === "--") continue
+
+    if (section === "summary") {
+      pushUnique(summaryParts, stripped)
+      continue
+    }
+    if (section === "highlights") {
+      pushUnique(highlights, stripped)
+      continue
+    }
+    if (section === "sources") {
+      pushUnique(sources, stripped)
+      continue
+    }
+    pushUnique(notes, stripped)
+  }
+
+  const linesOut: string[] = []
+  if (summaryParts.length > 0) {
+    linesOut.push(summaryParts.join(" "))
+  }
+
+  if (conflictsLine) {
+    linesOut.push("")
+    linesOut.push(conflictsLine)
+  }
+
+  if (highlights.length > 0) {
+    linesOut.push("")
+    linesOut.push("Highlights:")
+    for (const item of highlights.slice(0, 5)) {
+      linesOut.push(`- ${item}`)
+    }
+  }
+
+  if (sources.length > 0) {
+    linesOut.push("")
+    linesOut.push("Sources:")
+    for (const item of sources.slice(0, 7)) {
+      linesOut.push(`- ${item}`)
+    }
+  }
+
+  if (notes.length > 0) {
+    linesOut.push("")
+    linesOut.push("Notes:")
+    for (const item of notes.slice(0, 5)) {
+      linesOut.push(`- ${item}`)
+    }
+  }
+
+  return linesOut.join("\n").trim()
+}
+
+function formatGeneralFinalResponse(value: unknown): string | null {
+  if (typeof value === "string") {
+    const text = formatGeneralTextResponse(value)
+    return text || null
+  }
+  if (!value || typeof value !== "object") return null
+  const obj = value as Record<string, unknown>
+
+  const lines: string[] = []
+
+  const summary = typeof obj.summary === "string" ? obj.summary.trim() : ""
+  if (summary) {
+    lines.push(cleanGeneralText(summary))
+  }
+
+  const conflicts = Array.isArray(obj.conflicts) ? obj.conflicts : []
+  if (conflicts.length > 0) {
+    lines.push("")
+    lines.push(`Conflicts: ${conflicts.length}`)
+  }
+
+  const grounding = Array.isArray(obj.grounding_summary)
+    ? obj.grounding_summary.filter((g): g is string => typeof g === "string" && g.trim().length > 0)
+    : []
+  if (grounding.length > 0) {
+    lines.push("")
+    lines.push("Highlights:")
+    for (const g of grounding.slice(0, 3)) {
+      lines.push(`- ${cleanGeneralText(g)}`)
+    }
+  }
+
+  const citations = Array.isArray(obj.citations)
+    ? obj.citations.filter((c): c is Record<string, unknown> => !!c && typeof c === "object")
+    : []
+  if (citations.length > 0) {
+    lines.push("")
+    lines.push("Sources:")
+    for (const c of citations.slice(0, 5)) {
+      const title = typeof c.title === "string" ? cleanGeneralText(c.title) : "Source"
+      const url = typeof c.source_url === "string" ? c.source_url : ""
+      lines.push(url ? `- ${title}: ${url}` : `- ${title}`)
+    }
+  }
+
+  const notes = Array.isArray(obj.notes)
+    ? obj.notes.filter((n): n is string => typeof n === "string" && n.trim().length > 0)
+    : []
+  if (notes.length > 0) {
+    lines.push("")
+    lines.push("Notes:")
+    for (const n of notes.slice(0, 3)) {
+      lines.push(`- ${cleanGeneralText(n)}`)
+    }
+  }
+
+  const text = lines.join("\n").trim()
+  return text || null
+}
+
+function parseGeneralStreamEvent(eventBlock: string): ParsedGeneralStreamEvent {
+  const lines = eventBlock
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean)
+
+  if (lines.length === 0) return {}
+
+  const dataPayload = lines
+    .filter((line) => line.startsWith("data:"))
+    .map((line) => line.slice(5).trim())
+    .join("\n")
+
+  const raw = (dataPayload || lines.join("\n")).trim()
+  if (!raw || raw === "[DONE]") return { done: true }
+
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>
+    const event = typeof parsed.event === "string" ? parsed.event : ""
+
+    // Event-schema support from /general-query/mock/stream
+    if (event === "turn_completed") {
+      const finalText = formatGeneralFinalResponse(parsed.final_response)
+      if (finalText) {
+        return {
+          progress: typeof parsed.summary === "string" && parsed.summary.trim()
+            ? `Completed: ${parsed.summary}`
+            : "Completed.",
+          answerChunk: finalText,
+          replaceAnswer: true,
+          done: true,
+        }
+      }
+
+      const responseText = formatGeneralFinalResponse(parsed.response)
+      if (responseText) {
+        return {
+          progress: typeof parsed.summary === "string" && parsed.summary.trim()
+            ? `Completed: ${parsed.summary}`
+            : "Completed.",
+          answerChunk: responseText,
+          replaceAnswer: true,
+          done: true,
+        }
+      }
+
+      if (typeof parsed.summary === "string" && parsed.summary.trim()) {
+        return { progress: `Completed: ${parsed.summary}`, done: true }
+      }
+      return { progress: "Completed.", done: true }
+    }
+
+    // Common token/content fallbacks for non-progress streaming modes.
+    if (typeof parsed.token === "string") return { answerChunk: parsed.token }
+
+    const delta = parsed.delta
+    if (delta && typeof delta === "object" && typeof (delta as Record<string, unknown>).content === "string") {
+      return { answerChunk: (delta as Record<string, unknown>).content as string }
+    }
+
+    if (typeof parsed.text === "string") return { answerChunk: parsed.text }
+    if (typeof parsed.content === "string") return { answerChunk: parsed.content }
+    if (typeof parsed.response === "string") {
+      const responseText = formatGeneralTextResponse(parsed.response)
+      return { answerChunk: responseText || parsed.response }
+    }
+    if (typeof parsed.answer === "string") return { answerChunk: parsed.answer }
+    if (typeof parsed.final_answer === "string") return { answerChunk: parsed.final_answer }
+    if (typeof parsed.final_response === "string") {
+      const finalText = formatGeneralTextResponse(parsed.final_response)
+      return { answerChunk: finalText || parsed.final_response }
+    }
+
+    if (event === "turn_started") {
+      return {
+        progress: typeof parsed.message === "string" ? `Starting: ${parsed.message}` : "Starting query processing...",
+      }
+    }
+
+    if (event === "progress") {
+      if (typeof parsed.message === "string" && parsed.message.trim()) return { progress: parsed.message }
+
+      const node = typeof parsed.node === "string" ? parsed.node : null
+      const phase = typeof parsed.phase === "string" ? parsed.phase : null
+      if (node && phase) return { progress: `${node.replace(/_/g, " ")} (${phase})` }
+      if (node) return { progress: node.replace(/_/g, " ") }
+      return {}
+    }
+
+    if (event === "tool_card") {
+      const card = parsed.card
+      if (card && typeof card === "object") {
+        const title = typeof (card as Record<string, unknown>).title === "string"
+          ? (card as Record<string, unknown>).title as string
+          : "Tool update"
+        const subtitle = typeof (card as Record<string, unknown>).subtitle === "string"
+          ? (card as Record<string, unknown>).subtitle as string
+          : ""
+        return { progress: subtitle ? `${title} - ${subtitle}` : title }
+      }
+      return {}
+    }
+
+    if (typeof parsed.message === "string") return { progress: parsed.message }
+  } catch {
+    // Non-JSON chunks are appended directly for robustness.
+    return { answerChunk: raw }
+  }
+
+  return {}
+}
+
+function buildGeneralHistory(history: Message[]): Array<Record<string, string>> {
+  return history
+    .slice(-20)
+    .filter((m) => typeof m.content === "string" && m.content.trim().length > 0)
+    .map((m) => ({
+      role: m.role,
+      content: m.content,
+      created_at: m.created_at,
+    }))
+}
+
 export function ChatWindow() {
   const router = useRouter()
   const {
@@ -33,10 +328,39 @@ export function ChatWindow() {
     setStructuredRequirement,
     setMetadata,
     structuredRequirement,
+    telegramSharedContext,
+    clearTelegramSharedContext,
+    chatInputDraft,
+    setChatInputDraft,
+    chatInputDraftAutoSend,
+    setChatInputDraftAutoSend,
+    setMessages,
+    cacheMessages,
   } = useChatStore()
 
   const [input, setInput] = useState("")
   const [showUpload, setShowUpload] = useState(false)
+  const [isGeneralStreaming, setIsGeneralStreaming] = useState(false)
+  const [streamProgressSteps, setStreamProgressSteps] = useState<string[]>([])
+
+  useEffect(() => {
+    if (!chatInputDraft) return
+    const draft = chatInputDraft
+    setChatInputDraft("")
+    if (chatInputDraftAutoSend && activeChatId && !isSendingMessage) {
+      setChatInputDraftAutoSend(false)
+      void sendGeneralQueryMessage(draft)
+      return
+    }
+    setInput(draft)
+  }, [
+    activeChatId,
+    chatInputDraft,
+    chatInputDraftAutoSend,
+    isSendingMessage,
+    setChatInputDraft,
+    setChatInputDraftAutoSend,
+  ])
 
   // Fire-and-forget: persist a message to own NeonDB
   function persistMessage(msg: Message) {
@@ -68,11 +392,16 @@ export function ChatWindow() {
     el.style.height = "auto"
     el.style.height = Math.min(el.scrollHeight, 160) + "px"
   }, [input])
+  
+  const inputPlaceholder = "Describe what the customer needs..."
 
-  async function sendMessage() {
+  async function sendItineraryMessage() {
     if (!input.trim() || !activeChatId || isSendingMessage) return
 
     const text = input.trim()
+    const payloadText = telegramSharedContext
+      ? `${text}\n\n[Telegram Context]\n${telegramSharedContext}`
+      : text
     setInput("")
 
     // Optimistically add user message to UI
@@ -91,7 +420,7 @@ export function ChatWindow() {
       const res = await fetch(`/api/chats/${activeChatId}/flow`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text }),
+        body: JSON.stringify({ text: payloadText }),
       })
 
       if (!res.ok) {
@@ -130,6 +459,9 @@ export function ChatWindow() {
 
       const replyText =
         data.reply ?? data.response ?? data.message ??
+        (structReq?.agent_message
+          ? `${String(structReq.agent_message.greeting ?? "")}${structReq.agent_message.nudge ? ` ${String(structReq.agent_message.nudge)}` : ""}`.trim()
+          : null) ??
         (!isJsonReply && cleanReply ? cleanReply : null) ??
         null
 
@@ -159,6 +491,8 @@ export function ChatWindow() {
         addMessage(cardMsg)
         persistMessage(cardMsg)
       }
+
+      if (telegramSharedContext) clearTelegramSharedContext()
     } catch (err) {
       console.error("[ChatWindow] sendMessage:", err)
       toast.error("Network error — please retry", {
@@ -170,10 +504,133 @@ export function ChatWindow() {
     }
   }
 
+  async function sendGeneralQueryMessage(overrideText?: string) {
+    const text = (overrideText ?? input).trim()
+    if (!text || !activeChatId || isSendingMessage) return
+
+    const payloadText = telegramSharedContext
+      ? `${text}\n\n[Telegram Context]\n${telegramSharedContext}`
+      : text
+    setInput("")
+
+    const userMsg: Message = {
+      id: `tmp-${Date.now()}`,
+      chat_id: activeChatId,
+      role: "user",
+      content: text,
+      created_at: new Date().toISOString(),
+    }
+    addMessage(userMsg)
+    persistMessage(userMsg)
+
+    const assistantId = `ai-stream-${Date.now()}`
+    const assistantSeed: Message = {
+      id: assistantId,
+      chat_id: activeChatId,
+      role: "assistant",
+      content: "",
+      created_at: new Date().toISOString(),
+    }
+    addMessage(assistantSeed)
+    setIsSendingMessage(true)
+    setIsGeneralStreaming(true)
+    setStreamProgressSteps(["Understanding your query..."])
+
+    const historyForApi = buildGeneralHistory([...messages, userMsg])
+    let localMessages: Message[] = [...messages, userMsg, assistantSeed]
+    let streamedText = ""
+
+    try {
+      const res = await fetch(`/api/chats/${activeChatId}/general-query/stream`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          message: payloadText,
+          history: historyForApi,
+          mock_mode: false,
+          include_debug_state: false,
+        }),
+      })
+
+      if (!res.ok || !res.body) {
+        toast.error("Failed to stream response", { id: "general-query-stream-error", duration: 5000 })
+        throw new Error(`general-query failed: ${res.status}`)
+      }
+
+      const reader = res.body.getReader()
+      const decoder = new TextDecoder()
+      let buffer = ""
+
+      while (true) {
+        const { value, done } = await reader.read()
+        if (done) break
+
+        buffer += decoder.decode(value, { stream: true })
+        const events = buffer.split("\n\n")
+        buffer = events.pop() ?? ""
+
+        for (const event of events) {
+          const parsed = parseGeneralStreamEvent(event)
+          if (parsed.progress) {
+            const progressText = parsed.progress
+            setStreamProgressSteps((prev) => {
+              if (prev[prev.length - 1] === progressText) return prev
+              const next = [...prev, progressText]
+              return next.slice(-6)
+            })
+          }
+
+          if (parsed.answerChunk) {
+            if (parsed.replaceAnswer) {
+              streamedText = parsed.answerChunk
+            } else {
+              streamedText += parsed.answerChunk
+            }
+            localMessages = localMessages.map((m) =>
+              m.id === assistantId ? { ...m, content: streamedText } : m
+            )
+            setMessages(localMessages)
+            cacheMessages(activeChatId, localMessages)
+          }
+        }
+      }
+
+      if (!streamedText.trim()) {
+        streamedText = "I have completed the request."
+        localMessages = localMessages.map((m) =>
+          m.id === assistantId ? { ...m, content: streamedText } : m
+        )
+        setMessages(localMessages)
+        cacheMessages(activeChatId, localMessages)
+      }
+
+      persistMessage({
+        id: assistantId,
+        chat_id: activeChatId,
+        role: "assistant",
+        content: streamedText,
+        created_at: new Date().toISOString(),
+      })
+
+      if (telegramSharedContext) clearTelegramSharedContext()
+    } catch (err) {
+      console.error("[ChatWindow] sendGeneralQueryMessage:", err)
+      const fallback = "Sorry, I could not complete the general query. Please retry."
+      localMessages = localMessages.map((m) =>
+        m.id === assistantId ? { ...m, content: fallback } : m
+      )
+      setMessages(localMessages)
+      cacheMessages(activeChatId, localMessages)
+    } finally {
+      setIsGeneralStreaming(false)
+      setIsSendingMessage(false)
+    }
+  }
+
   function handleKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault()
-      sendMessage()
+      void sendGeneralQueryMessage()
     }
   }
 
@@ -203,23 +660,7 @@ export function ChatWindow() {
             </div>
             <span className="text-[10px] bg-[#EDE4D6] text-[#5C4033] border border-[#D4C5B0] rounded-full px-2 py-0.5 font-semibold">Active</span>
           </div>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                variant={showUpload ? "default" : "outline"}
-                size="sm"
-                onClick={() => setShowUpload(!showUpload)}
-                className={cn(
-                  "h-8 gap-1.5 text-xs",
-                  showUpload && "bg-[#3D2814] hover:bg-[#5C4033] text-[#F5EFE6] border-[#3D2814]"
-                )}
-              >
-                {showUpload ? <X size={12} /> : <Paperclip size={12} />}
-                {showUpload ? "Close" : "Attach"}
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>Upload files</TooltipContent>
-          </Tooltip>
+          <span className="text-[10px] text-[#8B6347]">Atlas Assistant</span>
         </div>
 
         {/* ── Upload Panel (collapsible) ── */}
@@ -244,6 +685,27 @@ export function ChatWindow() {
           ) : (
             <div className="space-y-4">
               {messages.map((msg) => <MessageBubble key={msg.id} message={msg} />)}
+              {isGeneralStreaming && (
+                <div className="flex w-full items-start gap-2 justify-start">
+                  <div className="h-6 w-6 rounded-full bg-blue-100 text-blue-600 text-[9px] font-bold flex items-center justify-center flex-shrink-0">
+                    AI
+                  </div>
+                  <div className="max-w-[70%] rounded-2xl rounded-bl-sm px-3.5 py-3 text-sm border border-[#D4C5B0] bg-white">
+                    <div className="flex items-center gap-2 text-[#5C4033] mb-2">
+                      <Loader2 size={14} className="animate-spin" />
+                      <span className="font-semibold">Thinking</span>
+                    </div>
+                    <ul className="space-y-1">
+                      {streamProgressSteps.map((step, index) => (
+                        <li key={`${index}-${step}`} className="text-xs text-[#8B6347] flex items-start gap-2">
+                          <span className="mt-[5px] h-1.5 w-1.5 rounded-full bg-[#C9A84C]" />
+                          <span>{step}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
+              )}
             </div>
           )}
           <div ref={bottomRef} />
@@ -252,37 +714,75 @@ export function ChatWindow() {
         {/* ── Input ── */}
         <div className="border-t border-[#D4C5B0] px-4 py-3 bg-white flex-shrink-0">
           <div className={cn(
-            "flex items-end gap-2 rounded border bg-[#FDFAF6] px-4 py-3 transition-all",
+            "flex flex-col gap-2 rounded border bg-[#FDFAF6] px-4 py-3 transition-all",
             "focus-within:ring-2 focus-within:ring-[#8B6347]/40 focus-within:border-[#8B6347] focus-within:bg-white"
           )}>
-            <Textarea
-              ref={textareaRef}
-              rows={1}
-              placeholder="Describe what the customer needs…"
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={handleKeyDown}
-              disabled={isSendingMessage}
-              className="flex-1 resize-none bg-transparent border-0 shadow-none p-0 text-sm text-[#3D2814] placeholder:text-[#B09880] focus-visible:ring-0 leading-relaxed min-h-[24px] max-h-[120px] disabled:opacity-60"
-            />
-            <Button
-              onClick={sendMessage}
-              disabled={!input.trim() || isSendingMessage}
-              size="icon"
-              className="flex-shrink-0 h-8 w-8 rounded bg-[#3D2814] hover:bg-[#5C4033] text-[#F5EFE6] self-end"
-            >
-              {isSendingMessage ? (
-                <Loader2 size={14} className="animate-spin" />
-              ) : (
-                <Send size={14} />
-              )}
-            </Button>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      variant={showUpload ? "default" : "outline"}
+                      size="sm"
+                      onClick={() => setShowUpload(!showUpload)}
+                      className={cn(
+                        "h-7 gap-1.5 text-[11px] px-2.5",
+                        showUpload && "bg-[#3D2814] hover:bg-[#5C4033] text-[#F5EFE6] border-[#3D2814]"
+                      )}
+                    >
+                      {showUpload ? <X size={11} /> : <Paperclip size={11} />}
+                      {showUpload ? "Close" : "Attach"}
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent>Upload files</TooltipContent>
+                </Tooltip>
+
+                <button
+                  onClick={() => void sendItineraryMessage()}
+                  disabled={!input.trim() || isSendingMessage}
+                  className="h-7 px-3 rounded-md border border-[#C9A84C]/50 bg-[#FFF8E8] hover:bg-[#F5EFE6] text-[#5C4033] hover:text-[#3D2814] text-[11px] font-semibold transition-all disabled:opacity-60"
+                >
+                  Extract Requirements
+                </button>
+              </div>
+            </div>
+
+            {telegramSharedContext && (
+              <div className="w-full flex items-center gap-2 rounded-lg border border-[#C9A84C] bg-gradient-to-r from-[#FFF8E8] to-[#FDECC8] px-3 py-1.5 text-[11px] font-semibold text-[#5C4033]">
+                <span className="h-2 w-2 rounded-full bg-[#C9A84C]" />
+                <span>CONTEXT ATTACHED</span>
+              </div>
+            )}
+            <div className="flex items-end gap-2">
+              <Textarea
+                ref={textareaRef}
+                rows={1}
+                placeholder={inputPlaceholder}
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                onKeyDown={handleKeyDown}
+                disabled={isSendingMessage}
+                className="flex-1 resize-none bg-transparent border-0 shadow-none p-0 text-sm text-[#3D2814] placeholder:text-[#B09880] focus-visible:ring-0 leading-relaxed min-h-[24px] max-h-[120px] disabled:opacity-60"
+              />
+              <Button
+                onClick={() => void sendGeneralQueryMessage()}
+                disabled={!input.trim() || isSendingMessage}
+                size="icon"
+                className="flex-shrink-0 h-8 w-8 rounded bg-[#3D2814] hover:bg-[#5C4033] text-[#F5EFE6] self-end"
+              >
+                {isSendingMessage ? (
+                  <Loader2 size={14} className="animate-spin" />
+                ) : (
+                  <Send size={14} />
+                )}
+              </Button>
+            </div>
           </div>
           {/* ── Generate Itinerary shortcut ── */}
           {structuredRequirement && (
             <div className="mt-2">
               <button
-                onClick={() => router.push("/itinerary?autoGenerate=true")}
+                onClick={() => router.push("/itinerary/new?autoGenerate=true")}
                 className="w-full flex items-center justify-center gap-2 py-2 rounded-lg border border-[#C9A84C]/50 bg-[#FDFAF6] hover:bg-[#EDE4D6] text-[#5C4033] hover:text-[#3D2814] text-xs font-semibold transition-all group"
               >
                 <Map size={13} className="text-[#C9A84C] group-hover:scale-110 transition-transform" />
@@ -290,10 +790,6 @@ export function ChatWindow() {
               </button>
             </div>
           )}
-          <p className="text-[10px] text-[#B09880] mt-1.5 pl-1">
-            <kbd className="px-1 py-0.5 rounded border border-[#D4C5B0] bg-white text-[#8B6347] font-mono">Enter</kbd> to send·
-            <kbd className="px-1 py-0.5 rounded border border-[#D4C5B0] bg-white text-[#8B6347] font-mono ml-1">Shift+Enter</kbd> for newline
-          </p>
         </div>
       </div>
     </TooltipProvider>
@@ -306,6 +802,12 @@ export function ChatWindow() {
  */
 function buildAssistantMessage(req: StructuredRequirement | null): string {
   if (!req) return "I've processed your message."
+
+  if (req.agent_message?.greeting) {
+    return req.agent_message.nudge
+      ? `${req.agent_message.greeting} ${req.agent_message.nudge}`.trim()
+      : req.agent_message.greeting
+  }
 
   const parts: string[] = []
 

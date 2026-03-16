@@ -63,8 +63,24 @@ export async function POST(req: NextRequest) {
     }
 
     const data = await chatRes.json()
+
+    const userRows = await friendDb`
+      SELECT user_id, name, telegram_user_id
+      FROM users
+      WHERE phone_number = ${phone_number}
+      LIMIT 1
+    `
+    const userRow = userRows[0]
+
+    const enriched = {
+      ...data,
+      user_id: data?.user_id ?? userRow?.user_id,
+      telegram_user_id: userRow?.telegram_user_id ?? null,
+      customer_name: userRow?.name ?? null,
+    }
+
     console.log(`[chats POST] ✅ chat_id=${data.chat_id} phone=${phone_number}`)
-    return NextResponse.json(data)
+    return NextResponse.json(enriched)
   } catch (err) {
     console.error("[chats POST]", err)
     return NextResponse.json({ error: "Internal server error" }, { status: 500 })
@@ -90,11 +106,13 @@ export async function GET(req: NextRequest) {
     const rows = await friendDb`
       SELECT
         c.chat_id,
+        c.user_id,
         c.status,
         c.updated_at,
         c.created_at,
         u.phone_number,
         u.name        AS customer_name,
+        u.telegram_user_id,
         u.email,
         COALESCE(
           ARRAY(SELECT jsonb_array_elements_text(
@@ -110,8 +128,10 @@ export async function GET(req: NextRequest) {
 
     const chats = rows.map((r) => ({
       chat_id:       r.chat_id,
+      user_id:       r.user_id,
       phone_number:  r.phone_number,
       customer_name: r.customer_name ?? null,
+      telegram_user_id: r.telegram_user_id ?? null,
       status:        r.status ?? null,
       created_at:    r.created_at,
       updated_at:    r.updated_at,

@@ -32,7 +32,7 @@ export default function OnboardingPage() {
         <div className="w-10 h-10 rounded-xl bg-[#3D2814] flex items-center justify-center shadow-lg shadow-[#3D2814]/20">
           <Plane size={18} className="text-[#F5EFE6]" />
         </div>
-        <span className="text-2xl font-bold tracking-tight text-[#3D2814]">Voyage</span>
+        <span className="text-2xl font-bold tracking-tight text-[#3D2814]">Atlas</span>
       </div>
 
       {/* Subtitle */}

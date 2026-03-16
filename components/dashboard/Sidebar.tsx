@@ -5,6 +5,7 @@ import {
   Plus,
   Search,
   MessageSquare,
+  LayoutDashboard,
   PanelLeftClose,
   PanelLeft,
   LogOut,
@@ -125,12 +126,30 @@ export function Sidebar() {
 
           {/* ── header ── */}
           <div className="flex items-center justify-between px-4 h-14 border-b border-[#1A0E05] flex-shrink-0">
-            <div className="flex items-center gap-2">
+            <button
+              onClick={() => router.push("/dashboard")}
+              className="flex items-center gap-2 hover:opacity-90 transition-opacity"
+              title="Go to dashboard"
+            >
               <div className="w-6 h-6 rounded-md bg-[#F5EFE6] flex items-center justify-center">
                 <MessageSquare size={12} className="text-[#3D2814]" />
               </div>
-              <span className="text-sm font-semibold tracking-tight text-[#F5EFE6]">Voyage</span>
-            </div>
+              <span className="text-sm font-semibold tracking-tight text-[#F5EFE6]">Atlas</span>
+            </button>
+            <div className="flex items-center gap-1">
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    onClick={() => router.push("/dashboard")}
+                    className="h-7 w-7 text-[#B09880] hover:text-[#F5EFE6] hover:bg-[#3D2814]"
+                  >
+                    <LayoutDashboard size={14} />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent side="right">Go to dashboard</TooltipContent>
+              </Tooltip>
             <Tooltip>
               <TooltipTrigger asChild>
                 <Button
@@ -144,6 +163,7 @@ export function Sidebar() {
               </TooltipTrigger>
               <TooltipContent side="right">Collapse sidebar</TooltipContent>
             </Tooltip>
+            </div>
           </div>
 
           {/* ── agent info ── */}

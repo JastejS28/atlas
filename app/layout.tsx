@@ -16,7 +16,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Voyage — AI Copilot for Travel Agents",
+  title: "Atlas — AI Copilot for Travel Agents",
   description: "Extract structured travel requirements from conversations instantly.",
 };
 

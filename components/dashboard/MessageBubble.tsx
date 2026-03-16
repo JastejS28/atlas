@@ -2,6 +2,7 @@
 
 import { cn } from "@/lib/utils"
 import { RequirementsCard } from "./RequirementsCard"
+import { extractUrls, MediaPreviewCard } from "./MediaPreviewCard"
 import { Avatar, AvatarFallback } from "@/components/ui/avatar"
 import type { Message } from "@/lib/types"
 
@@ -11,6 +12,7 @@ interface Props {
 
 export function MessageBubble({ message }: Props) {
   const isUser = message.role === "user"
+  const urls = extractUrls(message.content)
 
   // Structured requirement card — rendered inline in the chat
   if (message.structuredData) {
@@ -47,6 +49,13 @@ export function MessageBubble({ message }: Props) {
         )}
       >
         {message.content}
+        {urls.length > 0 && (
+          <div className="mt-2 space-y-2">
+            {urls.map((url) => (
+              <MediaPreviewCard key={url} url={url} />
+            ))}
+          </div>
+        )}
       </div>
     </div>
   )

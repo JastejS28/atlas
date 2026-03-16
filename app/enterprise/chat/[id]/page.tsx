@@ -85,7 +85,7 @@ export default function EnterpriseChatPage() {
           <div className="w-7 h-7 rounded-md bg-[#3D2814] flex items-center justify-center">
             <Plane size={13} className="text-[#F5EFE6]" />
           </div>
-          <span className="font-bold text-base tracking-tight text-[#3D2814]">Voyage</span>
+          <span className="font-bold text-base tracking-tight text-[#3D2814]">Atlas</span>
           <span className="text-[9px] bg-[#C9A84C] text-[#1A0A00] font-bold uppercase tracking-widest px-2 py-0.5 rounded-full ml-2">
             Enterprise
           </span>

@@ -93,8 +93,10 @@ export function NewChatModal({ onClose, onCreated }: Props) {
       const data: CreateChatResponse = await res.json()
       const newSession: ChatSession = {
         chat_id: data.chat_id,
+        user_id: data.user_id,
+        telegram_user_id: data.telegram_user_id ?? null,
         phone_number: phoneNumber,
-        customer_name: userName ?? existingUserName ?? undefined,
+        customer_name: data.customer_name ?? userName ?? existingUserName ?? undefined,
         created_at: new Date().toISOString(),
       }
 

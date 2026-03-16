@@ -1,20 +1,18 @@
 "use client"
 
 import React, { useEffect, useState, useCallback } from "react"
-import { useRouter } from "next/navigation"
+import { useRouter, useSearchParams } from "next/navigation"
 import { useUser } from "@stackframe/stack"
 import {
   Search,
-  MapPin,
   Calendar,
-  Users,
-  Bell,
   TrendingUp,
   XCircle,
   RefreshCw,
   Plane,
   MessageSquarePlus,
   LogOut,
+  ChevronLeft,
   ChevronRight,
   BookOpen,
   Loader2,
@@ -26,6 +24,7 @@ import toast from "react-hot-toast"
 import { useChatStore } from "@/store/chat-store"
 import { NewChatModal } from "@/components/dashboard/NewChatModal"
 import { HotelSearchPanel } from "@/components/dashboard/HotelSearchPanel"
+import { BookingStatsCharts } from "@/components/dashboard/BookingStatsCharts"
 import { Button } from "@/components/ui/button"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { cn } from "@/lib/utils"
@@ -42,15 +41,6 @@ function GmailBadge() {
     </div>
   )
 }
-
-// ── Mock stats data ──────────────────────────────────────────────────────────
-const MOCK_BOOKINGS = { total: 142, active: 38, completed: 96, pending: 8 }
-const MOCK_ALERTS = [
-  { id: 1, text: "Flight PQ-204 delayed by 3 hours", level: "warn" },
-  { id: 2, text: "Hotel Sunrise — check-in overdue", level: "error" },
-  { id: 3, text: "2 bookings require payment confirmation", level: "info" },
-  { id: 4, text: "New cancellation request from Priya S.", level: "warn" },
-]
 
 // Cycles through all chat phases so the sidebar shows variety
 const MOCK_STATUS_CYCLE = [
@@ -179,18 +169,18 @@ function DisruptionCard({ alert: d }: { alert: DisruptionAlert }) {
   return (
     <div className="col-span-2 rounded-xl overflow-hidden border border-red-300 shadow-lg">
       {/* Header bar */}
-      <div className="bg-[#1A0000] px-5 py-3 flex items-center justify-between gap-4">
+      <div className="bg-[#1A0000] px-5 py-3.5 flex items-center justify-between gap-4">
         <div className="flex items-center gap-3">
           <span className="relative flex w-2.5 h-2.5">
             <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-red-400 opacity-75" />
             <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-red-500" />
           </span>
-          <span className="text-[10px] font-bold tracking-[0.15em] text-red-400 uppercase">Critical Disruption</span>
-          <span className="text-[9px] bg-red-900/60 border border-red-700 text-red-300 px-2 py-0.5 rounded font-mono">{d.id}</span>
+          <span className="text-[12px] font-bold tracking-[0.14em] text-red-400 uppercase">Critical Disruption</span>
+          <span className="text-[10px] bg-red-900/60 border border-red-700 text-red-300 px-2 py-0.5 rounded font-mono">{d.id}</span>
         </div>
         <div className="flex items-center gap-3">
-          <span className="text-[9px] text-red-400 font-semibold">Deadline: {d.deadline}</span>
-          <button onClick={() => setDismissed(true)} className="text-[9px] text-red-500 hover:text-red-300 transition-colors px-2 py-0.5 border border-red-800 rounded">
+          <span className="text-[11px] text-red-400 font-semibold">Deadline: {d.deadline}</span>
+          <button onClick={() => setDismissed(true)} className="text-[11px] text-red-500 hover:text-red-300 transition-colors px-2.5 py-0.5 border border-red-800 rounded">
             Dismiss
           </button>
         </div>
@@ -201,14 +191,14 @@ function DisruptionCard({ alert: d }: { alert: DisruptionAlert }) {
         {/* Left: hotel info */}
         <div className="col-span-2 space-y-4">
           <div>
-            <p className="text-[9px] text-red-400 uppercase tracking-widest font-bold mb-1">Hotel Cancellation Notice</p>
+            <p className="text-[11px] text-red-400 uppercase tracking-widest font-bold mb-1">Hotel Cancellation Notice</p>
             <div className="flex items-start gap-3">
               <div className="w-8 h-8 rounded bg-red-900/50 border border-red-800 flex items-center justify-center flex-shrink-0">
                 <Hotel size={14} className="text-red-400" />
               </div>
               <div>
-                <p className="text-sm font-bold text-white">{d.hotel}</p>
-                <p className="text-[10px] text-red-300 mt-0.5">{d.reason}</p>
+                <p className="text-[18px] font-bold text-white">{d.hotel}</p>
+                <p className="text-[12px] text-red-300 mt-0.5">{d.reason}</p>
               </div>
             </div>
           </div>
@@ -223,26 +213,26 @@ function DisruptionCard({ alert: d }: { alert: DisruptionAlert }) {
               { label: "Guests", value: d.guests },
             ].map(({ label, value }) => (
               <div key={label} className="bg-black/30 border border-red-900/50 rounded-lg px-3 py-2">
-                <p className="text-[8px] text-red-500 uppercase tracking-widest mb-0.5">{label}</p>
-                <p className="text-[11px] font-semibold text-white">{value}</p>
+                <p className="text-[9px] text-red-500 uppercase tracking-widest mb-0.5">{label}</p>
+                <p className="text-[13px] font-semibold text-white">{value}</p>
               </div>
             ))}
           </div>
 
           <div className="flex items-center gap-2 pt-1">
-            <button className="flex items-center gap-1.5 text-[10px] font-bold px-3 py-1.5 rounded bg-[#C9A84C] text-[#1A0A00] hover:bg-[#E0C060] transition-colors">
+            <button className="flex items-center gap-1.5 text-[11px] font-bold px-3 py-1.5 rounded bg-[#C9A84C] text-[#1A0A00] hover:bg-[#E0C060] transition-colors">
               Initiate Re-booking
             </button>
-            <a href={`tel:${d.hotel_contact}`} className="flex items-center gap-1.5 text-[10px] font-semibold px-3 py-1.5 rounded border border-red-700 text-red-300 hover:bg-red-900/40 transition-colors">
+            <a href={`tel:${d.hotel_contact}`} className="flex items-center gap-1.5 text-[11px] font-semibold px-3 py-1.5 rounded border border-red-700 text-red-300 hover:bg-red-900/40 transition-colors">
               <PhoneCall size={10} /> Call Hotel {d.hotel_contact}
             </a>
-            <span className="ml-auto text-[9px] text-red-600">Reported: {d.reported_at}</span>
+            <span className="ml-auto text-[11px] text-red-600">Reported: {d.reported_at}</span>
           </div>
         </div>
 
         {/* Right: alternatives */}
         <div>
-          <p className="text-[9px] text-[#C9A84C] uppercase tracking-widest font-bold mb-2">Suggested Alternatives</p>
+          <p className="text-[11px] text-[#C9A84C] uppercase tracking-widest font-bold mb-2">Suggested Alternatives</p>
           <div className="space-y-2">
             {d.suggested.map((s) => (
               <button
@@ -256,11 +246,11 @@ function DisruptionCard({ alert: d }: { alert: DisruptionAlert }) {
                 )}
               >
                 <div className="flex items-center justify-between mb-0.5">
-                  <p className="text-[10px] font-semibold text-white leading-tight">{s.name}</p>
-                  <p className="text-[9px] text-[#C9A84C]">{"★".repeat(s.stars)}</p>
+                  <p className="text-[12px] font-semibold text-white leading-tight">{s.name}</p>
+                  <p className="text-[10px] text-[#C9A84C]">{"★".repeat(s.stars)}</p>
                 </div>
-                <p className="text-[9px] text-green-400 font-semibold">{s.price}</p>
-                <p className="text-[8px] text-red-500 mt-0.5">{s.dist}</p>
+                <p className="text-[10px] text-green-400 font-semibold">{s.price}</p>
+                <p className="text-[10px] text-red-500 mt-0.5">{s.dist}</p>
               </button>
             ))}
           </div>
@@ -604,19 +594,27 @@ function BookingsSection({ bookings, loading, onRefresh }: {
 
 export default function DashboardPage() {
   const router = useRouter()
+  const searchParams = useSearchParams()
   const user = useUser()
-  const { chatHistory, setChatHistory, setActiveChatId, resetChat } = useChatStore()
+  const {
+    chatHistory,
+    setChatHistory,
+    addChatSession,
+    setActiveChatId,
+    resetChat,
+    setChatInputDraft,
+    setChatInputDraftAutoSend,
+  } = useChatStore()
   const [showNewChat, setShowNewChat] = useState(false)
   const [showHotelSearch, setShowHotelSearch] = useState(false)
+  const [isPastChatsOpen, setIsPastChatsOpen] = useState(true)
+  const [agentQuery, setAgentQuery] = useState("")
+  const [isGeneratingQuery, setIsGeneratingQuery] = useState(false)
 
   const displayName = user?.displayName ?? "Agent"
   const userEmail = user?.primaryEmail ?? ""
   const userProfileUrl = user?.profileImageUrl ?? null
   const initials = displayName.split(" ").map((n: string) => n[0]).join("").slice(0, 2).toUpperCase()
-  const [location, setLocation] = useState("")
-  const [checkIn, setCheckIn] = useState("")
-  const [checkOut, setCheckOut] = useState("")
-
   // --- bookings (shared between summary card + cancellation/refund panels) ---
   const [bookings, setBookings] = useState<DbBooking[]>([])
   const [bookingsLoading, setBookingsLoading] = useState(true)
@@ -634,12 +632,33 @@ export default function DashboardPage() {
 
   useEffect(() => { void fetchBookings() }, [fetchBookings])
 
-  // Show disruption card 20 s after loading the dashboard
+  // Show disruption card later when user comes back from campaign page.
   const [showDisruption, setShowDisruption] = useState(false)
   useEffect(() => {
-    const t = setTimeout(() => setShowDisruption(true), 20_000)
+    const fromCampaign = searchParams.get("from") === "campaign"
+    let hasCampaignVisit = false
+    try {
+      hasCampaignVisit = sessionStorage.getItem("atlas_campaign_visited") === "1"
+    } catch {
+      hasCampaignVisit = false
+    }
+
+    if (!fromCampaign || !hasCampaignVisit) {
+      setShowDisruption(false)
+      return
+    }
+
+    const t = setTimeout(() => {
+      setShowDisruption(true)
+      try {
+        sessionStorage.removeItem("atlas_campaign_visited")
+      } catch {
+        // no-op if storage is unavailable
+      }
+    }, 40_000)
+
     return () => clearTimeout(t)
-  }, [])
+  }, [searchParams])
   const bookingCancels = bookings.flatMap((b) =>
     (b.cancelled_items ?? []).map((cg, i) => ({
       id: `${b.booking_id}-${i}`,
@@ -661,6 +680,19 @@ export default function DashboardPage() {
       date: new Date(b.created_at).toLocaleDateString("en-IN", { day: "2-digit", month: "short" }),
     }))
 
+  const totalRevenue = bookings.reduce((sum, b) => sum + parseFloat(String(b.total_booking_amount ?? 0)), 0)
+  const confirmedCount = bookings.filter((b) => b.booking_status === "confirmed").length
+  const cancelledCount = bookings.filter((b) => b.booking_status === "cancelled").length
+  const pendingCount = bookings.filter((b) => {
+    const status = String(b.booking_status ?? "").toLowerCase()
+    return status !== "confirmed" && status !== "cancelled"
+  }).length
+  const refundedTotal = bookings.reduce((sum, b) => sum + parseFloat(String(b.refunded_amount ?? 0)), 0)
+  const netRevenue = totalRevenue - refundedTotal
+  const conversionPct = bookings.length > 0 ? Math.round((confirmedCount / bookings.length) * 100) : 0
+  const cancellationPct = bookings.length > 0 ? Math.round((cancelledCount / bookings.length) * 100) : 0
+  const avgTicket = bookings.length > 0 ? totalRevenue / bookings.length : 185000
+
   useEffect(() => {
     fetch("/api/chats")
       .then((r) => (r.ok ? r.json() : null))
@@ -674,6 +706,69 @@ export default function DashboardPage() {
     router.push("/chats")
   }
 
+  const handleGenerateQuery = useCallback(async () => {
+    const query = agentQuery.trim()
+    if (!query) {
+      toast.error("Please enter a query")
+      return
+    }
+
+    const baseSession = chatHistory[0]
+    if (!baseSession?.phone_number) {
+      toast.error("Create at least one chat first, then run a query")
+      return
+    }
+
+    try {
+      setIsGeneratingQuery(true)
+
+      // Create a fresh chat so dashboard queries do not reuse prior thread context.
+      const createRes = await fetch("/api/chats", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          phone_number: baseSession.phone_number,
+          name: baseSession.customer_name,
+        }),
+      })
+
+      if (!createRes.ok) {
+        const txt = await createRes.text()
+        toast.error(`Unable to create new chat (${createRes.status})`)
+        console.error("[dashboard] create chat failed:", txt)
+        return
+      }
+
+      const created = await createRes.json() as ChatSession
+      if (!created?.chat_id) {
+        toast.error("New chat created with invalid response")
+        return
+      }
+
+      addChatSession(created)
+      resetChat()
+      setActiveChatId(created.chat_id)
+      setChatInputDraft(query)
+      setChatInputDraftAutoSend(true)
+      setAgentQuery("")
+      router.push("/chats")
+    } catch (err) {
+      console.error("[dashboard] handleGenerateQuery:", err)
+      toast.error("Failed to create new chat")
+    } finally {
+      setIsGeneratingQuery(false)
+    }
+  }, [
+    addChatSession,
+    agentQuery,
+    chatHistory,
+    resetChat,
+    router,
+    setActiveChatId,
+    setChatInputDraft,
+    setChatInputDraftAutoSend,
+  ])
+
   return (
     <div className="min-h-screen bg-[#F5EFE6] text-[#3D2814]">
 
@@ -683,12 +778,12 @@ export default function DashboardPage() {
           <div className="w-7 h-7 rounded-md bg-[#3D2814] flex items-center justify-center">
             <Plane size={13} className="text-[#F5EFE6]" />
           </div>
-          <span className="font-bold text-base tracking-tight text-[#3D2814]">Voyage</span>
+          <span className="font-bold text-base tracking-tight text-[#3D2814]">Atlas</span>
         </div>
         <nav className="flex items-center gap-5">
-          <a href="#" className="text-sm text-[#5C4033] hover:text-[#3D2814] font-medium transition-colors">Logbox</a>
+          <a href="/dashboard" className="text-sm text-[#3D2814] font-semibold border-b border-[#3D2814] pb-0.5">Dashboard</a>
           <a href="#" className="text-sm text-[#5C4033] hover:text-[#3D2814] font-medium transition-colors">Property Links</a>
-          <a href="#" className="text-sm text-[#5C4033] hover:text-[#3D2814] font-medium transition-colors">Contact</a>
+          <a href="/dashboard/campaign" className="text-sm text-[#5C4033] hover:text-[#3D2814] font-medium transition-colors">Campaign</a>
           {/* User avatar with Gmail badge */}
           <div className="flex items-center gap-2">
             <div className="relative">
@@ -716,40 +811,35 @@ export default function DashboardPage() {
       <div className="bg-white border-b border-[#D4C5B0] px-6 py-4">
         <p className="text-[9px] font-bold tracking-widest text-[#8B6347] mb-3 uppercase">Hotel and Flight Availability</p>
         <div className="flex items-center gap-3">
-          <div className="flex items-center gap-2 rounded border border-[#D4C5B0] bg-[#FDFAF6] px-3 py-2 flex-1 focus-within:border-[#3D2814] transition-colors">
-            <MapPin size={14} className="text-[#8B6347] flex-shrink-0" />
+          <div className="flex items-center gap-2 rounded border border-[#D4C5B0] bg-[#FDFAF6] px-3 py-2 min-w-[320px] focus-within:border-[#3D2814] transition-colors">
+            <MessageSquarePlus size={14} className="text-[#8B6347] flex-shrink-0" />
             <input
               type="text"
-              placeholder="Enter City / Hotel / Location"
-              value={location}
-              onChange={(e) => setLocation(e.target.value)}
+              placeholder="Ask Atlas: visa, season, destination comparisons..."
+              value={agentQuery}
+              onChange={(e) => setAgentQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault()
+                  handleGenerateQuery()
+                }
+              }}
               className="bg-transparent text-sm outline-none text-[#3D2814] placeholder:text-[#B09880] w-full"
             />
+            <Button
+              onClick={handleGenerateQuery}
+              disabled={!agentQuery.trim() || isGeneratingQuery}
+              variant="outline"
+              className="h-8 rounded-none border-[#3D2814] text-[#3D2814] hover:bg-[#3D2814] hover:text-white text-[11px] font-semibold"
+            >
+              {isGeneratingQuery ? <Loader2 size={12} className="animate-spin" /> : "Generate Query"}
+            </Button>
           </div>
-          <div className="flex items-center gap-2 rounded border border-[#D4C5B0] bg-[#FDFAF6] px-3 py-2 min-w-[220px] focus-within:border-[#3D2814] transition-colors">
-            <Calendar size={14} className="text-[#8B6347] flex-shrink-0" />
-            <input
-              type="text"
-              placeholder="Check In"
-              value={checkIn}
-              onChange={(e) => setCheckIn(e.target.value)}
-              className="bg-transparent text-sm outline-none text-[#3D2814] placeholder:text-[#B09880] w-20"
-            />
-            <span className="text-[#B09880] text-sm">—</span>
-            <input
-              type="text"
-              placeholder="Check Out"
-              value={checkOut}
-              onChange={(e) => setCheckOut(e.target.value)}
-              className="bg-transparent text-sm outline-none text-[#3D2814] placeholder:text-[#B09880] w-24"
-            />
-          </div>
-          <div className="flex items-center gap-2 rounded border border-[#D4C5B0] bg-[#FDFAF6] px-3 py-2 min-w-[200px]">
-            <Users size={14} className="text-[#8B6347] flex-shrink-0" />
-            <div>
-              <p className="text-[9px] text-[#8B6347] leading-none">Rooms &amp; Guests</p>
-              <p className="text-xs text-[#3D2814]">1 Room (2 Adults, 0 Children)</p>
-            </div>
+          <div className="rounded border border-[#D4C5B0] bg-[#FDFAF6] px-4 py-2.5 flex-1">
+            <p className="text-[10px] uppercase tracking-widest text-[#8B6347] font-semibold">Quick Search Workspace</p>
+            <p className="text-xs text-[#5C4033] mt-0.5">
+              Use SEARCH to open detailed city, stay-date, and room configuration in the next step.
+            </p>
           </div>
           <Button
             onClick={() => setShowHotelSearch(true)}
@@ -764,22 +854,44 @@ export default function DashboardPage() {
       <div className="flex h-[calc(100vh-112px)]">
 
         {/* Left: chat list */}
-        <aside className="w-72 flex-shrink-0 border-r border-[#D4C5B0] bg-[#FDFAF6] flex flex-col">
+        <aside
+          className={cn(
+            "flex-shrink-0 border-r border-[#D4C5B0] bg-[#FDFAF6] flex flex-col transition-all duration-300",
+            isPastChatsOpen ? "w-72" : "w-14"
+          )}
+        >
           <div className="p-4 border-b border-[#D4C5B0]">
-            <Button
-              onClick={() => setShowNewChat(true)}
-              variant="outline"
-              className="w-full rounded-none border-[#3D2814] text-[#3D2814] hover:bg-[#3D2814] hover:text-white text-xs font-bold tracking-widest h-10"
-            >
-              NEW CHAT
-            </Button>
+            <div className="space-y-2">
+              <Button
+                onClick={() => setIsPastChatsOpen((v) => !v)}
+                variant="outline"
+                className="w-full rounded-none border-[#D4C5B0] bg-white text-[#5C4033] hover:border-[#3D2814] hover:text-[#3D2814] text-[11px] font-semibold h-9"
+              >
+                {isPastChatsOpen ? (
+                  <span className="flex items-center gap-1"><ChevronLeft size={14} /> Hide</span>
+                ) : (
+                  <span className="flex items-center gap-1"><ChevronRight size={14} /> Open</span>
+                )}
+              </Button>
+              {isPastChatsOpen && (
+              <Button
+                onClick={() => setShowNewChat(true)}
+                variant="outline"
+                className="w-full rounded-none border-[#3D2814] text-[#3D2814] hover:bg-[#3D2814] hover:text-white text-xs font-bold tracking-widest h-10"
+              >
+                NEW CHAT
+              </Button>
+              )}
+            </div>
           </div>
 
-          <div className="px-4 pt-4 pb-2 flex-shrink-0">
-            <p className="text-[9px] font-bold tracking-widest text-[#8B6347] uppercase">Past Chats</p>
-          </div>
+          {isPastChatsOpen ? (
+            <>
+              <div className="px-4 pt-4 pb-2 flex-shrink-0">
+                <p className="text-[9px] font-bold tracking-widest text-[#8B6347] uppercase">Past Chats</p>
+              </div>
 
-          <ScrollArea className="flex-1 px-3 pb-4">
+              <ScrollArea className="flex-1 px-3 pb-4">
             {chatHistory.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-12 gap-2 text-[#B09880]">
                 <MessageSquarePlus size={22} strokeWidth={1.2} />
@@ -813,7 +925,13 @@ export default function DashboardPage() {
                 })}
               </div>
             )}
-          </ScrollArea>
+              </ScrollArea>
+            </>
+          ) : (
+            <div className="flex-1 flex items-center justify-center">
+              <div className="-rotate-90 text-[10px] tracking-[0.18em] uppercase text-[#8B6347] whitespace-nowrap">Past Chats</div>
+            </div>
+          )}
         </aside>
 
         {/* Right: content area */}
@@ -824,45 +942,59 @@ export default function DashboardPage() {
           <div className="bg-white border border-[#D4C5B0] rounded p-5 flex flex-col">
             <div className="flex items-center gap-2 mb-4">
               <TrendingUp size={14} className="text-[#8B6347]" />
-              <h3 className="text-[10px] font-bold tracking-widest text-[#3D2814] uppercase">Total Bookings Stats</h3>
+              <h3 className="text-[10px] font-bold tracking-widest text-[#3D2814] uppercase">Booking Intelligence</h3>
             </div>
             <div className="grid grid-cols-2 gap-3 flex-1">
               {[
-                { label: "Total",     value: MOCK_BOOKINGS.total,     color: "text-[#3D2814]" },
-                { label: "Active",    value: MOCK_BOOKINGS.active,    color: "text-amber-700" },
-                { label: "Completed", value: MOCK_BOOKINGS.completed, color: "text-green-700" },
-                { label: "Pending",   value: MOCK_BOOKINGS.pending,   color: "text-red-700"   },
-              ].map(({ label, value, color }) => (
+                { label: "Live Bookings", value: bookings.length || 142, color: "text-[#3D2814]", sub: "Current pipeline volume" },
+                { label: "Confirmed", value: confirmedCount, color: "text-green-700", sub: `${conversionPct}% conversion rate` },
+                { label: "Pending", value: pendingCount, color: "text-amber-700", sub: "Awaiting provider/customer action" },
+                { label: "Cancellation %", value: `${cancellationPct}%`, color: "text-red-700", sub: `${cancelledCount} booking(s) cancelled` },
+              ].map(({ label, value, color, sub }) => (
                 <div key={label} className="bg-[#FDFAF6] border border-[#EDE4D6] rounded p-3">
                   <p className="text-[9px] text-[#8B6347] uppercase tracking-widest mb-1">{label}</p>
                   <p className={cn("text-3xl font-bold leading-none", color)}>{value}</p>
+                  <p className="text-[10px] text-[#8B6347] mt-1">{sub}</p>
                 </div>
               ))}
             </div>
           </div>
 
-          {/* Alerts */}
+          {/* Revenue & Ops Snapshot */}
           <div className="bg-white border border-[#D4C5B0] rounded p-5 flex flex-col">
             <div className="flex items-center gap-2 mb-4">
-              <Bell size={14} className="text-[#8B6347]" />
-              <h3 className="text-[10px] font-bold tracking-widest text-[#3D2814] uppercase">Alerts Section</h3>
-              <span className="ml-auto text-[9px] bg-red-100 text-red-700 border border-red-200 rounded-full px-2 py-0.5 font-bold">
-                {MOCK_ALERTS.length} new
-              </span>
+              <Calendar size={14} className="text-[#8B6347]" />
+              <h3 className="text-[10px] font-bold tracking-widest text-[#3D2814] uppercase">Revenue & Ops Snapshot</h3>
             </div>
-            <div className="space-y-2 flex-1 overflow-auto">
-              {MOCK_ALERTS.map((a) => (
-                <div key={a.id} className={cn(
-                  "flex items-start gap-2 rounded px-3 py-2 text-xs border",
-                  a.level === "error" && "bg-red-50 border-red-200 text-red-800",
-                  a.level === "warn"  && "bg-amber-50 border-amber-200 text-amber-800",
-                  a.level === "info"  && "bg-blue-50 border-blue-200 text-blue-800",
-                )}>
-                  <span className="mt-0.5 text-[10px]">{a.level === "error" ? "🔴" : a.level === "warn" ? "🟡" : "🔵"}</span>
-                  {a.text}
-                </div>
-              ))}
+            <div className="grid grid-cols-2 gap-3">
+              <div className="rounded border border-[#EDE4D6] bg-[#FDFAF6] p-3">
+                <p className="text-[9px] text-[#8B6347] uppercase tracking-widest">Revenue (Gross)</p>
+                <p className="text-2xl font-bold text-[#3D2814] mt-1">{fmtINR(totalRevenue)}</p>
+                <p className="text-[10px] text-[#8B6347] mt-1">Total booking amount collected</p>
+              </div>
+              <div className="rounded border border-[#EDE4D6] bg-[#FDFAF6] p-3">
+                <p className="text-[9px] text-[#8B6347] uppercase tracking-widest">Refunded</p>
+                <p className="text-2xl font-bold text-[#3D2814] mt-1">{fmtINR(refundedTotal)}</p>
+                <p className="text-[10px] text-[#8B6347] mt-1">Total amount refunded from cancellations</p>
+              </div>
+              <div className="rounded border border-[#EDE4D6] bg-[#FDFAF6] p-3">
+                <p className="text-[9px] text-[#8B6347] uppercase tracking-widest">Revenue (Net)</p>
+                <p className="text-2xl font-bold text-[#3D2814] mt-1">{fmtINR(netRevenue)}</p>
+                <p className="text-[10px] text-[#8B6347] mt-1">Gross revenue minus refunded amount</p>
+              </div>
+              <div className="rounded border border-[#EDE4D6] bg-[#FDFAF6] p-3">
+                <p className="text-[9px] text-[#8B6347] uppercase tracking-widest">Avg Ticket</p>
+                <p className="text-2xl font-bold text-[#3D2814] mt-1">
+                  {fmtINR(avgTicket)}
+                </p>
+                <p className="text-[10px] text-[#8B6347] mt-1">Average value per booking</p>
+              </div>
             </div>
+          </div>
+
+          {/* Booking Charts */}
+          <div className="col-span-2">
+            <BookingStatsCharts bookings={bookings} />
           </div>
 
           {/* Disruption Alerts */}
@@ -952,6 +1084,13 @@ export default function DashboardPage() {
           </div>{/* end grid */}
         </main>
       </div>
+
+      <footer className="border-t border-[#D4C5B0] bg-white px-6 py-3">
+        <div className="flex items-center justify-between text-[11px] text-[#8B6347]">
+          <p>Atlas Travel Operations Suite</p>
+          <p>Secure Workspace · v1.0</p>
+        </div>
+      </footer>
 
       {showNewChat && (
         <NewChatModal
